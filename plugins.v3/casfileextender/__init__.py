@@ -44,6 +44,51 @@ __all__ = ["CasFileExtender"]
 
 DEFAULT_EXT = "cas"
 
+# ---------------- 来源目录白名单 ----------------
+# 只有列在这里的本地来源目录（资源目录）下的 .cas 才参与 CAS 识别/整理/秒传兜底。
+# 每行一个完整目录路径；留空表示不限制（兼容旧版行为）。
+_source_dirs: List[str] = []
+_source_dirs_restricted: bool = False
+
+
+def _set_source_dirs(raw: Any) -> None:
+    """载入来源目录白名单：统一成 POSIX 风格、去掉尾部斜杠、去重。"""
+    global _source_dirs, _source_dirs_restricted
+    dirs: List[str] = []
+    for line in str(raw or "").splitlines():
+        item = line.strip()
+        if not item or item.startswith("#"):
+            continue
+        item = item.replace("\\", "/").rstrip("/")
+        if item and item not in dirs:
+            dirs.append(item)
+    _source_dirs = dirs
+    _source_dirs_restricted = bool(dirs)
+    if dirs:
+        logger.info(f"CAS视频扩展：来源目录白名单已载入 {len(dirs)} 个：{', '.join(dirs)}")
+    else:
+        logger.info("CAS视频扩展：来源目录白名单为空，.cas 在所有目录生效（兼容模式）")
+
+
+def _path_in_source_dirs(path: Any) -> bool:
+    """路径是否位于白名单目录内：完整目录本身或其任意子目录。"""
+    if not _source_dirs_restricted:
+        return True
+    value = str(path or "").replace("\\", "/")
+    for directory in _source_dirs:
+        # 按路径边界匹配，避免 /downloads/cas2 误命中 /downloads/cas
+        if value == directory or value.startswith(directory + "/"):
+            return True
+    return False
+
+
+def _is_cas_source_allowed(path: Any) -> bool:
+    """非 .cas 文件恒放行；.cas 文件必须位于白名单来源目录内。"""
+    if not str(path or "").lower().endswith(f".{DEFAULT_EXT}"):
+        return True
+    return _path_in_source_dirs(path)
+
+
 # 已知内层视频扩展名（白名单优先匹配）：.cas 前若带这些扩展名，整理重命名时保留。
 # 同时 _cas_inner_video_ext 允许任意「纯字母」内层扩展名自动保留，以兼容未列出的格式。
 INNER_VIDEO_EXTS = {
@@ -149,6 +194,41 @@ def _background_refresh_monitor() -> None:
         if _refresh_native_monitor():
             return
         time.sleep(2)
+
+
+# ---------------- 整理链/监控按来源目录过滤 .cas ----------------
+def _wrap_cas_path_guard(cls: Any, method_name: str) -> None:
+    """给类的指定方法包一层来源目录判断（幂等；热更新时基于原始函数重建）。"""
+    current = getattr(cls, method_name, None)
+    if current is None:
+        return
+    original = getattr(current, _CAS_ORIG_ATTR, None) or current
+
+    def guarded(self, first: Any, *args, **kwargs):
+        source = getattr(first, "path", None)
+        if source is None:
+            source = first
+        if source and not _is_cas_source_allowed(source):
+            return False
+        return original(self, first, *args, **kwargs)
+
+    setattr(guarded, _CAS_ORIG_ATTR, original)
+    setattr(cls, method_name, guarded)
+
+
+def _patch_cas_path_filter() -> None:
+    """给整理链和目录监控的扩展名判定加来源目录白名单短路。"""
+    try:
+        from app.chain.transfer import TransferChain
+        _wrap_cas_path_guard(TransferChain, "_is_media_file")
+        _wrap_cas_path_guard(TransferChain, "_is_allowed_file")
+    except Exception as err:
+        logger.warning(f"CAS视频扩展：整理链来源目录过滤补丁失败：{err}")
+    try:
+        from app.monitor.dispatcher import TransferDispatcher
+        _wrap_cas_path_guard(TransferDispatcher, "is_transfer_candidate_path")
+    except Exception as err:
+        logger.warning(f"CAS视频扩展：目录监控来源目录过滤补丁失败：{err}")
 
 
 # ---------------- OpenList/AList 上传回查兜底 ----------------
@@ -529,6 +609,12 @@ def _patch_alist_upload() -> None:
             return result
         if not path or not str(path).lower().endswith(f".{DEFAULT_EXT}"):
             return result
+        # 来源目录白名单：非白名单目录下的 .cas 不做秒传兜底，交回原生结果
+        if not _is_cas_source_allowed(path):
+            logger.debug(
+                f"CAS视频扩展：源文件 {Path(str(path)).name} 不在来源目录白名单，跳过秒传兜底"
+            )
+            return result
         if not _is_openlist_storage(self):
             return result
 
@@ -718,7 +804,7 @@ class CasFileExtender(_PluginBase):
     plugin_name = "CAS视频扩展"
     plugin_desc = "把 .cas 注入 MoviePilot 视频白名单，刷新整理链扩展名缓存；上传后以 OpenList 目录里能否查到 CAS 产出的真实视频作为上传成败的唯一判据（查到=成功并显示真实文件名/大小，查不到=失败），修复秒传后上传/核对误报。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.50"
+    plugin_version = "1.51"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "casfileextender_"
@@ -728,6 +814,7 @@ class CasFileExtender(_PluginBase):
     _enabled: bool = False
     _keep_inner_ext: bool = True
     _upload_fallback: bool = True
+    _source_dirs: str = ""
 
     def init_plugin(self, config: dict = None):
         global _upload_fallback_enabled
@@ -735,10 +822,15 @@ class CasFileExtender(_PluginBase):
         self._enabled = bool(cfg.get("enabled", False))
         self._keep_inner_ext = bool(cfg.get("keep_inner_ext", True))
         self._upload_fallback = bool(cfg.get("upload_fallback", True))
+        self._source_dirs = str(cfg.get("source_dirs", "") or "")
         # 兜底开关由插件启用状态共同决定：插件禁用时绝不动宿主 upload
         _upload_fallback_enabled = self._enabled and self._upload_fallback
+        # 禁用时清空白名单，让已安装的类级补丁全部放行（保持原行为）
+        _set_source_dirs(self._source_dirs if self._enabled else "")
         if not self._enabled:
             return
+        # 给整理链/目录监控的 .cas 判定加来源目录过滤（幂等，支持热更新）
+        _patch_cas_path_filter()
         # 启动横幅（INFO）：让日志页能直接确认当前加载的版本与匹配策略，
         # 避免「已更新但仍是旧代码」难以判断。平时只此一条，不刷屏。
         logger.info(
@@ -812,10 +904,36 @@ class CasFileExtender(_PluginBase):
                                 ],
                             }
                         ],
+                    },
+                    {
+                        "component": "VRow",
+                        "content": [
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12},
+                                "content": [
+                                    {
+                                        "component": "VTextarea",
+                                        "props": {
+                                            "model": "source_dirs",
+                                            "label": "来源目录白名单（本地资源目录，每行一个）",
+                                            "hint": "填 MoviePilot 里设置的完整来源目录路径，如 /downloads/cas；该目录及其子目录下的 .cas 才支持 CAS 整理，其他目录的 .cas 不再被当作视频。留空表示不限制（兼容旧行为）。",
+                                            "rows": 4,
+                                            "placeholder": "/downloads/cas\n/downloads/tgarchives",
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
                     }
                 ],
             }
-        ], {"enabled": False, "keep_inner_ext": True, "upload_fallback": True}
+        ], {
+            "enabled": False,
+            "keep_inner_ext": True,
+            "upload_fallback": True,
+            "source_dirs": "",
+        }
 
     def get_page(self) -> Optional[List[dict]]:
         """无自定义详情页（与系统命令屏蔽一致：点击卡片直接进设置）。"""
@@ -867,6 +985,10 @@ class CasFileExtender(_PluginBase):
             data = event.event_data
             if not data:
                 return
+            source_path = getattr(data, "source_path", None) or getattr(
+                getattr(data, "source_item", None), "path", None)
+            if source_path and not _is_cas_source_allowed(source_path):
+                return
             inner = self._cas_inner_video_ext(
                 getattr(data, "source_item", None), getattr(data, "source_path", None)
             )
@@ -892,6 +1014,10 @@ class CasFileExtender(_PluginBase):
                 return
             data = event.event_data
             if not data:
+                return
+            source_path = getattr(data, "source_path", None) or getattr(
+                getattr(data, "source_item", None), "path", None)
+            if source_path and not _is_cas_source_allowed(source_path):
                 return
             render_str = str(getattr(data, "render_str", "") or "")
             if not render_str.lower().endswith(f".{DEFAULT_EXT}"):
