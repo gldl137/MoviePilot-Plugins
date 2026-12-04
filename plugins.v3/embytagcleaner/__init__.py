@@ -7,7 +7,7 @@ Emby 标签清理（EmbyTagCleaner）
 - 必须启用插件；
 - 必须在设置中打开「允许清除」才会执行真正的清除；
 - 详情页支持先预览、再确认清除；
-- 清除按「读取完整 item → 仅把 Tags 置空 → POST 回写 → 回读校验」执行；
+- 清除按「读取完整 item → 仅把 Tags / TagItems 置空 → POST 回写 → 回读校验」执行；
 - 默认不刷新 Emby 项目，避免 Emby 从 NFO 重新写回标签（需要时可在设置打开）。
 
 说明：本插件只清除媒体项目上的 Tags，不删除 Emby 的标签字典，也不修改媒体文件。
@@ -46,7 +46,7 @@ class EmbyTagCleaner(_PluginBase):
     plugin_name = "Emby 标签清理"
     plugin_desc = "一键清除 Emby 所有媒体项目的 Tags 标签，支持先预览再确认清除；只改 Emby 项目 Tags，不动其他元数据和媒体文件。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.0.0"
+    plugin_version = "1.0.1"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "embytagcleaner_"
@@ -319,7 +319,7 @@ class EmbyTagCleaner(_PluginBase):
             {"id": it["Id"], "name": it["Name"], "type": it["Type"], "tags": it["Tags"]}
             for it in tagged[:20]
         ]
-        message = f"扫描 {scanned}/{total} 个媒体项，发现 {len(tagged)} 个带 Tags 的项目（未修改）"
+        message = f"扫描 {scanned}/{total} 个媒体项，发现 {len(tagged)} 个带标签（Tags/TagItems）的项目（未修改）"
         self._last_result = message
         return self._result(True, message, scanned=scanned, total=total,
                             tagged=len(tagged), sample=sample)
@@ -434,8 +434,29 @@ class EmbyTagCleaner(_PluginBase):
         return user_id, ""
 
     # ---------------- 扫描与清除 ----------------
+    @staticmethod
+    def _item_tags(item: dict) -> List[str]:
+        """兼容 Emby 新版：列表接口把标签放在 TagItems，Tags 可能始终为空。"""
+        result: List[str] = []
+
+        raw_tags = item.get("Tags") or []
+        if isinstance(raw_tags, list):
+            for value in raw_tags:
+                name = str(value).strip()
+                if name and name not in result:
+                    result.append(name)
+
+        raw_tag_items = item.get("TagItems") or []
+        if isinstance(raw_tag_items, list):
+            for value in raw_tag_items:
+                name = str(value.get("Name") or "").strip() if isinstance(value, dict) else str(value).strip()
+                if name and name not in result:
+                    result.append(name)
+
+        return result
+
     def _collect_tagged_items(self, client: Dict[str, str], user_id: str) -> Tuple[List[dict], int, int, str]:
-        """分页拉取用户可见媒体项，返回带 Tags 的项目。"""
+        """分页拉取用户可见媒体项，返回带 Tags / TagItems 的项目。"""
         tagged: List[dict] = []
         seen = set()
         scanned = 0
@@ -469,7 +490,7 @@ class EmbyTagCleaner(_PluginBase):
                 if not isinstance(item, dict):
                     continue
                 item_id = str(item.get("Id") or "")
-                tags = item.get("Tags") or []
+                tags = self._item_tags(item)
                 if item_id and tags and item_id not in seen:
                     seen.add(item_id)
                     tagged.append({
@@ -486,13 +507,14 @@ class EmbyTagCleaner(_PluginBase):
         return tagged, scanned, total, ""
 
     def _clear_one_item(self, client: Dict[str, str], user_id: str, item_id: str) -> Tuple[bool, str]:
-        """读取完整 item，仅把 Tags 置空后回写，并回读校验。"""
+        """读取完整 item，仅把 Tags / TagItems 置空后回写，并回读校验。"""
         full = self._request(client, "GET", f"/emby/Users/{user_id}/Items/{item_id}")
         if not isinstance(full, dict):
             return False, "读取 item 失败"
 
         payload = dict(full)
         payload["Tags"] = []
+        payload["TagItems"] = []
         first_error = ""
         try:
             self._request(client, "POST", f"/emby/Items/{item_id}", payload=payload)
@@ -500,13 +522,13 @@ class EmbyTagCleaner(_PluginBase):
             first_error = str(err)
             try:
                 self._request(client, "POST", f"/emby/Items/{item_id}",
-                              payload={"Id": item_id, "Tags": []})
+                              payload={"Id": item_id, "Tags": [], "TagItems": []})
             except Exception as fallback_err:  # noqa: BLE001
                 return False, f"写回失败：{first_error}；最小字段回退也失败：{fallback_err}"
 
         check = self._request(client, "GET", f"/emby/Users/{user_id}/Items/{item_id}")
-        if isinstance(check, dict) and (check.get("Tags") or []):
-            return False, "回读仍存在 Tags"
+        if isinstance(check, dict) and self._item_tags(check):
+            return False, "回读仍存在 Tags / TagItems"
 
         if self._refresh_after_clear:
             try:
@@ -532,7 +554,7 @@ class EmbyTagCleaner(_PluginBase):
             return self._result(False, f"扫描失败：{err}")
 
         if not tagged:
-            message = f"扫描 {scanned}/{total} 个媒体项，没有发现带 Tags 的项目"
+            message = f"扫描 {scanned}/{total} 个媒体项，没有发现带标签（Tags/TagItems）的项目"
             self._last_result = message
             self._record(True, client["name"], scanned, total, 0, 0, 0, message)
             return self._result(True, message, server=client["name"],
