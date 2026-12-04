@@ -46,14 +46,14 @@ DEFAULT_EXT = "cas"
 
 # ---------------- 来源目录白名单 ----------------
 # 只有列在这里的本地来源目录（资源目录）下的 .cas 才参与 CAS 识别/整理/秒传兜底。
-# 每行一个完整目录路径；留空表示不限制（兼容旧版行为）。
+# 每行一个完整目录路径；留空表示没有任何目录被授权，所有 .cas 都不参与 CAS 整理。
 _source_dirs: List[str] = []
-_source_dirs_restricted: bool = False
+_cas_filter_active: bool = False  # 插件启用时才按白名单过滤；禁用时不干扰宿主
 
 
-def _set_source_dirs(raw: Any) -> None:
+def _set_source_dirs(raw: Any, active: bool = False) -> None:
     """载入来源目录白名单：统一成 POSIX 风格、去掉尾部斜杠、去重。"""
-    global _source_dirs, _source_dirs_restricted
+    global _source_dirs, _cas_filter_active
     dirs: List[str] = []
     for line in str(raw or "").splitlines():
         item = line.strip()
@@ -63,17 +63,17 @@ def _set_source_dirs(raw: Any) -> None:
         if item and item not in dirs:
             dirs.append(item)
     _source_dirs = dirs
-    _source_dirs_restricted = bool(dirs)
-    if dirs:
+    _cas_filter_active = bool(active)
+    if not active:
+        logger.info("CAS视频扩展：插件未启用，来源目录过滤不生效")
+    elif dirs:
         logger.info(f"CAS视频扩展：来源目录白名单已载入 {len(dirs)} 个：{', '.join(dirs)}")
     else:
-        logger.info("CAS视频扩展：来源目录白名单为空，.cas 在所有目录生效（兼容模式）")
+        logger.info("CAS视频扩展：来源目录白名单为空，所有目录的 .cas 都不参与 CAS 整理")
 
 
 def _path_in_source_dirs(path: Any) -> bool:
     """路径是否位于白名单目录内：完整目录本身或其任意子目录。"""
-    if not _source_dirs_restricted:
-        return True
     value = str(path or "").replace("\\", "/")
     for directory in _source_dirs:
         # 按路径边界匹配，避免 /downloads/cas2 误命中 /downloads/cas
@@ -83,7 +83,9 @@ def _path_in_source_dirs(path: Any) -> bool:
 
 
 def _is_cas_source_allowed(path: Any) -> bool:
-    """非 .cas 文件恒放行；.cas 文件必须位于白名单来源目录内。"""
+    """非 .cas 文件恒放行；.cas 文件在插件启用时必须在白名单目录内。"""
+    if not _cas_filter_active:
+        return True
     if not str(path or "").lower().endswith(f".{DEFAULT_EXT}"):
         return True
     return _path_in_source_dirs(path)
@@ -804,7 +806,7 @@ class CasFileExtender(_PluginBase):
     plugin_name = "CAS视频扩展"
     plugin_desc = "把 .cas 注入 MoviePilot 视频白名单，刷新整理链扩展名缓存；上传后以 OpenList 目录里能否查到 CAS 产出的真实视频作为上传成败的唯一判据（查到=成功并显示真实文件名/大小，查不到=失败），修复秒传后上传/核对误报。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.51"
+    plugin_version = "1.52"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "casfileextender_"
@@ -825,8 +827,8 @@ class CasFileExtender(_PluginBase):
         self._source_dirs = str(cfg.get("source_dirs", "") or "")
         # 兜底开关由插件启用状态共同决定：插件禁用时绝不动宿主 upload
         _upload_fallback_enabled = self._enabled and self._upload_fallback
-        # 禁用时清空白名单，让已安装的类级补丁全部放行（保持原行为）
-        _set_source_dirs(self._source_dirs if self._enabled else "")
+        # 由插件启用状态决定是否启用过滤；禁用时已安装的类级补丁全部放行
+        _set_source_dirs(self._source_dirs, self._enabled)
         if not self._enabled:
             return
         # 给整理链/目录监控的 .cas 判定加来源目录过滤（幂等，支持热更新）
@@ -917,7 +919,7 @@ class CasFileExtender(_PluginBase):
                                         "props": {
                                             "model": "source_dirs",
                                             "label": "来源目录白名单（本地资源目录，每行一个）",
-                                            "hint": "填 MoviePilot 里设置的完整来源目录路径，如 /downloads/cas；该目录及其子目录下的 .cas 才支持 CAS 整理，其他目录的 .cas 不再被当作视频。留空表示不限制（兼容旧行为）。",
+                                            "hint": "填 MoviePilot 里设置的完整来源目录路径，如 /downloads/cas；只有该目录及其子目录下的 .cas 才支持 CAS 整理。留空表示不授权任何目录，所有 .cas 都不参与 CAS 整理。",
                                             "rows": 4,
                                             "placeholder": "/downloads/cas\n/downloads/tgarchives",
                                         },
