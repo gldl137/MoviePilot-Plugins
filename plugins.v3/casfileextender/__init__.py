@@ -937,7 +937,7 @@ class CasFileExtender(_PluginBase):
     plugin_name = "CAS扩展名文件整理"
     plugin_desc = "把 .cas 注入 MoviePilot 视频白名单，刷新整理链扩展名缓存；上传后以 OpenList 目录里能否查到 CAS 产出的真实视频作为上传成败的唯一判据（查到=成功并显示真实文件名/大小，查不到=失败），修复秒传后上传/核对误报。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.55"
+    plugin_version = "1.56"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "casfileextender_"
@@ -1060,7 +1060,7 @@ class CasFileExtender(_PluginBase):
                                         "component": "VSwitch",
                                         "props": {
                                             "model": "delete_cas_on_delete",
-                                            "label": "删除文件时同步删除同名 CAS 文件",
+                                            "label": "同步删除同名cas文件",
                                             "hint": "删除文件时自动删除同目录下与该文件同名的 .cas（含 xxx.mkv.cas 形式）；不受来源目录白名单限制。默认关闭。",
                                         },
                                     }
