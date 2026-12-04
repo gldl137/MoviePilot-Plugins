@@ -1,5 +1,5 @@
 """
-CAS助手（casassistant）
+CAS Pro助手（casassistant）
 
 集中管理 CAS 服务的连接配置（地址、API Key 等），并对外提供
 get_cas_config() 读取接口，供其它插件统一获取，避免各插件重复填写 CAS 服务地址。
@@ -58,10 +58,10 @@ CALL_HELP_TEXT = """其它插件无需各自填写 CAS 服务地址，直接读�
 
 class casassistant(_PluginBase):
     # 插件元信息
-    plugin_name = "CAS助手"
+    plugin_name = "CAS Pro助手"
     plugin_desc = "集中管理 CAS 服务的连接配置（地址、API Key），供其它插件统一读取，避免各插件重复填写 CAS 服务地址；启动时探测并在日志中显示连接状态。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.0.6"
+    plugin_version = "1.0.7"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "casassistant_"
@@ -79,7 +79,7 @@ class casassistant(_PluginBase):
         self._cas_enabled = bool(cfg.get("enabled", False))
         self._cas_host = (cfg.get("cas_host", "") or "").strip()
         self._cas_api_key = (cfg.get("cas_api_key", "") or "").strip()
-        logger.info("CAS助手：已加载配置（启用=%s，host=%s）",
+        logger.info("CAS Pro助手：已加载配置（启用=%s，host=%s）",
                     self._cas_enabled, bool(self._cas_host))
         # 后台探测连接状态并写入日志，避免阻塞插件加载
         threading.Thread(target=self._check_and_log_connection, daemon=True).start()
@@ -87,18 +87,18 @@ class casassistant(_PluginBase):
     def _check_and_log_connection(self) -> None:
         """探测 CAS 服务连通性，并通过 /api/tasks 验证 API Key 是否有效（参考 CASTaskCleaner）。"""
         if not self._cas_enabled:
-            logger.info("CAS助手：插件未启用，跳过连接检测")
+            logger.info("CAS Pro助手：插件未启用，跳过连接检测")
             return
         host = (self._cas_host or "").strip()
         api_key = (self._cas_api_key or "").strip()
         if not host:
-            logger.info("CAS助手：未配置 CAS 服务地址，跳过连接检测")
+            logger.info("CAS Pro助手：未配置 CAS 服务地址，跳过连接检测")
             return
         url = host if host.lower().startswith(("http://", "https://")) else f"http://{host}"
         if not url.endswith("/"):
             url += "/"
         if requests is None:
-            logger.warning("CAS助手：当前环境缺少 requests，无法检测连接状态")
+            logger.warning("CAS Pro助手：当前环境缺少 requests，无法检测连接状态")
             return
         try:
             headers = {"x-api-key": api_key} if api_key else {}
@@ -112,17 +112,17 @@ class casassistant(_PluginBase):
             if resp.status_code == 200:
                 self._cas_connected = True
                 if api_key:
-                    logger.info("CAS助手：CAS 服务连接正常且 API Key 鉴权通过（%s）", url)
+                    logger.info("CAS Pro助手：CAS 服务连接正常且 API Key 鉴权通过（%s）", url)
                 else:
-                    logger.info("CAS助手：CAS 服务连通（%s），但未配置 API Key，未验证鉴权", url)
+                    logger.info("CAS Pro助手：CAS 服务连通（%s），但未配置 API Key，未验证鉴权", url)
             else:
                 self._cas_connected = False
-                logger.warning("CAS助手：CAS 服务连接异常（%s）：HTTP %s%s",
+                logger.warning("CAS Pro助手：CAS 服务连接异常（%s）：HTTP %s%s",
                                url, resp.status_code,
                                (" - " + resp.text[:200] if resp.text else ""))
         except Exception as err:
             self._cas_connected = False
-            logger.warning("CAS助手：CAS 服务连接异常（%s）：%s", url, err)
+            logger.warning("CAS Pro助手：CAS 服务连接异常（%s）：%s", url, err)
 
     # ---------------- 宿主基类要求 ----------------
 

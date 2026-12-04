@@ -113,7 +113,7 @@ class embysyncdeletioncloud(_PluginBase):
     # 插件图标
     plugin_icon = "mediasyncdel.png"
     # 插件版本
-    plugin_version = "1.0.3"
+    plugin_version = "1.0.4"
     # 插件作者
     plugin_author = "gldl137"
     # 作者主页
@@ -145,7 +145,7 @@ class embysyncdeletioncloud(_PluginBase):
     _cas_enabled: bool = False
     _cas_host: Optional[str] = None
     _cas_api_key: Optional[str] = None
-    _cas_host_self: Optional[str] = None  # 自身填写的回退配置（不随 CAS助手 覆盖而改变）
+    _cas_host_self: Optional[str] = None  # 自身填写的回退配置（不随 CAS Pro助手 覆盖而改变）
     _cas_api_key_self: Optional[str] = None  # 自身填写的回退配置
     # CAS 删除任务开关
     _cas_delete_normal_task_enabled: bool = False
@@ -235,7 +235,7 @@ class embysyncdeletioncloud(_PluginBase):
             self._cas_enabled = config.get("cas_enabled", False)  # CAS服务启用状态
             self._cas_host = config.get("cas_host", "")  # CAS服务主机地址
             self._cas_api_key = config.get("cas_api_key", "")  # CAS服务API密钥
-            # 保留自身填写（用于回退与持久化），随后优先从 CAS助手 读取覆盖
+            # 保留自身填写（用于回退与持久化），随后优先从 CAS Pro助手 读取覆盖
             self._cas_host_self = self._cas_host
             self._cas_api_key_self = self._cas_api_key
             self._load_cas_from_assistant()
@@ -386,20 +386,20 @@ class embysyncdeletioncloud(_PluginBase):
         return None
 
     def _load_cas_from_assistant(self):
-        """优先从 CAS助手 读取 CAS 服务连接配置；读不到则保留本插件自身填写（回退）。"""
+        """优先从 CAS Pro助手 读取 CAS 服务连接配置；读不到则保留本插件自身填写（回退）。"""
         try:
             cfg = PluginManager().run_plugin_method("casassistant", "get_cas_config")
         except Exception as err:
-            logger.debug("Emby同步删除云盘：调用 CAS助手 失败（%s），使用本插件自身 CAS 配置", err)
+            logger.debug("Emby同步删除云盘：调用 CAS Pro助手 失败（%s），使用本插件自身 CAS 配置", err)
             return
         if not cfg or not isinstance(cfg, dict):
             return
         if cfg.get("enabled") and cfg.get("host"):
             self._cas_host = cfg["host"]
             self._cas_api_key = cfg.get("api_key") or ""
-            logger.info("Emby同步删除云盘：已从 CAS助手 读取 CAS 服务配置（%s）", cfg["host"])
+            logger.info("Emby同步删除云盘：已从 CAS Pro助手 读取 CAS 服务配置（%s）", cfg["host"])
         else:
-            logger.debug("Emby同步删除云盘：CAS助手 未启用或未配置地址，使用本插件自身 CAS 配置")
+            logger.debug("Emby同步删除云盘：CAS Pro助手 未启用或未配置地址，使用本插件自身 CAS 配置")
 
     def _test_cas_connection(self):
         """测试CAS服务连接（新版，变量名与用户要求一致）"""
@@ -4390,7 +4390,7 @@ class embysyncdeletioncloud(_PluginBase):
                     "variant": "tonal",
                     "density": "compact",
                     "class": "mt-2",
-                    "text": "CAS 连接配置已统一由「CAS助手」插件管理，本插件不再单独填写。请先在插件市场安装并启用「CAS助手」插件，在其中填写 CAS 服务地址与 API Key，本插件会自动读取。"
+                    "text": "CAS 连接配置已统一由「CAS Pro助手」插件管理，本插件不再单独填写。请先在插件市场安装并启用「CAS Pro助手」插件，在其中填写 CAS 服务地址与 API Key，本插件会自动读取。"
                 }
             },
             {
@@ -4400,7 +4400,7 @@ class embysyncdeletioncloud(_PluginBase):
                     "variant": "tonal",
                     "density": "compact",
                     "class": "mt-2",
-                    "text": "CAS服务用于清理天翼云盘中的对应目录。删除本地文件后,将自动清理云盘中对应的目录。CAS 连接配置（地址/API Key）请到「CAS助手」插件中填写，本插件会自动读取。",
+                    "text": "CAS服务用于清理天翼云盘中的对应目录。删除本地文件后,将自动清理云盘中对应的目录。CAS 连接配置（地址/API Key）请到「CAS Pro助手」插件中填写，本插件会自动读取。",
                 },
             },
             {
