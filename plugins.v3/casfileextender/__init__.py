@@ -298,6 +298,72 @@ def _patch_storage_delete() -> None:
     StorageChain.delete_media_file = delete_with_cas
 
 
+# ---------------- MP 自动跳过整理时删除 .cas 源文件 ----------------
+_delete_cas_on_skip: bool = False
+_skip_hook_installed: bool = False
+_skip_delete_thread = threading.local()
+
+# MP 判定「不整理」时打印的日志（两个宿主版本文案一致）：
+#   <文件路径> 已整理过（...），如需重新处理，请删除整理记录。
+#   <文件路径> 未匹配到集数定位模板，跳过整理
+_SKIP_LOG_RE = re.compile(r"^(.+?)\s+(?:已整理过（|未匹配到集数定位模板，跳过整理)")
+
+
+def _delete_skipped_cas(path_text: str) -> None:
+    """删除被 MP 跳过整理的 .cas 源文件；非 .cas / 防递归 / 异常一律静默。"""
+    if getattr(_skip_delete_thread, "active", False):
+        return
+    raw = str(path_text or "").strip()
+    if not raw.lower().endswith(f".{DEFAULT_EXT}"):
+        return
+    try:
+        source = Path(raw)
+        if not source.is_file():
+            return
+        _skip_delete_thread.active = True
+        try:
+            source.unlink()
+            logger.info(f"CAS扩展名文件整理：已删除跳过的 .cas 源文件 {source}")
+        finally:
+            _skip_delete_thread.active = False
+    except Exception as err:
+        logger.warning(f"CAS扩展名文件整理：删除跳过的 .cas 源文件失败 {raw}：{err}")
+
+
+def _patch_logger_for_skip_delete() -> None:
+    """hook 宿主 logger.info，识别 MP 自动跳过日志并删除对应 .cas 源文件。"""
+    global _skip_hook_installed
+    if _skip_hook_installed:
+        return
+    host_logger = logger
+    current = getattr(host_logger, "info", None)
+    if current is None:
+        return
+    original = getattr(current, _CAS_ORIG_ATTR, None) or current
+
+    def info_with_skip_delete(msg, *args, **kwargs):
+        result = original(msg, *args, **kwargs)
+        if not _delete_cas_on_skip or getattr(_skip_delete_thread, "active", False):
+            return result
+        try:
+            text = str(msg)
+            if args:
+                try:
+                    text = text % args
+                except (TypeError, ValueError):
+                    text = text + " " + " ".join(str(a) for a in args)
+            match = _SKIP_LOG_RE.match(text)
+            if match:
+                _delete_skipped_cas(match.group(1))
+        except Exception:
+            pass
+        return result
+
+    setattr(info_with_skip_delete, _CAS_ORIG_ATTR, original)
+    host_logger.info = info_with_skip_delete
+    _skip_hook_installed = True
+
+
 # ---------------- OpenList/AList 上传回查兜底 ----------------
 # 背景（CAS 秒传 + MoviePilot 新版整理执行器）：
 #   1) 本地 .cas 作为跨存储 move 上传到 OpenList 目标路径 xxx.cas；
@@ -871,7 +937,7 @@ class CasFileExtender(_PluginBase):
     plugin_name = "CAS扩展名文件整理"
     plugin_desc = "把 .cas 注入 MoviePilot 视频白名单，刷新整理链扩展名缓存；上传后以 OpenList 目录里能否查到 CAS 产出的真实视频作为上传成败的唯一判据（查到=成功并显示真实文件名/大小，查不到=失败），修复秒传后上传/核对误报。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.54"
+    plugin_version = "1.55"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "casfileextender_"
@@ -883,19 +949,22 @@ class CasFileExtender(_PluginBase):
     _upload_fallback: bool = True
     _source_dirs: str = ""
     _delete_cas_on_delete: bool = False
+    _delete_cas_on_skip: bool = False
 
     def init_plugin(self, config: dict = None):
-        global _upload_fallback_enabled, _delete_cas_on_delete
+        global _upload_fallback_enabled, _delete_cas_on_delete, _delete_cas_on_skip
         cfg = config or {}
         self._enabled = bool(cfg.get("enabled", False))
         self._keep_inner_ext = bool(cfg.get("keep_inner_ext", True))
         self._upload_fallback = bool(cfg.get("upload_fallback", True))
         self._source_dirs = str(cfg.get("source_dirs", "") or "")
         self._delete_cas_on_delete = bool(cfg.get("delete_cas_on_delete", False))
+        self._delete_cas_on_skip = bool(cfg.get("delete_cas_on_skip", False))
         # 兜底开关由插件启用状态共同决定：插件禁用时绝不动宿主 upload
         _upload_fallback_enabled = self._enabled and self._upload_fallback
         # 删除联动只受插件启用状态和新开关控制，与来源目录白名单无关
         _delete_cas_on_delete = self._enabled and self._delete_cas_on_delete
+        _delete_cas_on_skip = self._enabled and self._delete_cas_on_skip
         # 由插件启用状态决定是否启用过滤；禁用时已安装的类级补丁全部放行
         _set_source_dirs(self._source_dirs, self._enabled)
         if not self._enabled:
@@ -904,6 +973,8 @@ class CasFileExtender(_PluginBase):
         _patch_cas_path_filter()
         # 删除文件后联动删同名 .cas（幂等；具体是否执行由模块开关实时控制）
         _patch_storage_delete()
+        # MP 自动跳过整理时删 .cas 源文件（hook 日志器，幂等）
+        _patch_logger_for_skip_delete()
         # 启动横幅（INFO）：让日志页能直接确认当前加载的版本与匹配策略，
         # 避免「已更新但仍是旧代码」难以判断。平时只此一条，不刷屏。
         logger.info(
@@ -927,7 +998,7 @@ class CasFileExtender(_PluginBase):
         return self._enabled
 
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
-        """启用开关、保留视频扩展名、上传回查兜底三个开关。"""
+        """启用开关、保留视频扩展名、上传回查兜底与删除联动开关。"""
         return [
             {
                 "component": "VForm",
@@ -994,6 +1065,20 @@ class CasFileExtender(_PluginBase):
                                         },
                                     }
                                 ],
+                            },
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 4},
+                                "content": [
+                                    {
+                                        "component": "VSwitch",
+                                        "props": {
+                                            "model": "delete_cas_on_skip",
+                                            "label": "转移跳过时删除 CAS 源文件",
+                                            "hint": "MoviePilot 判定 .cas 已整理过或没有匹配到集数定位模板而跳过整理时，自动删除日志中命中的 .cas 源文件；不会删除非 .cas 文件。默认关闭。",
+                                        },
+                                    }
+                                ],
                             }
                         ],
                     },
@@ -1025,6 +1110,7 @@ class CasFileExtender(_PluginBase):
             "keep_inner_ext": True,
             "upload_fallback": True,
             "delete_cas_on_delete": False,
+            "delete_cas_on_skip": False,
             "source_dirs": "",
         }
 
