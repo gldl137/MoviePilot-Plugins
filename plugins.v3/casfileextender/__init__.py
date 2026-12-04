@@ -233,6 +233,71 @@ def _patch_cas_path_filter() -> None:
         logger.warning(f"CAS视频扩展：目录监控来源目录过滤补丁失败：{err}")
 
 
+# ---------------- 删除文件时联动删除同名 CAS 文件 ----------------
+_delete_cas_on_delete: bool = False
+
+
+def _collect_same_name_cas(fileitem: Any) -> List[Path]:
+    """同目录下与被删文件同名的 .cas（含 xxx.mkv.cas 这类内层扩展名形式）。"""
+    path = getattr(fileitem, "path", None)
+    if not path or getattr(fileitem, "type", "") != "file":
+        return []
+    try:
+        p = Path(str(path))
+        stem, parent = p.stem, p.parent
+    except Exception:
+        return []
+    names = {f"{stem}.{DEFAULT_EXT}"}
+    names.update(f"{stem}{ext}.{DEFAULT_EXT}" for ext in INNER_VIDEO_EXTS)
+    found: List[Path] = []
+    for name in sorted(names):
+        candidate = parent / name
+        try:
+            if candidate.is_file():
+                found.append(candidate)
+        except Exception:
+            continue
+    return found
+
+
+def _patch_storage_delete() -> None:
+    """给 StorageChain.delete_media_file 加删除后联动删同名 .cas 的钩子（类级、幂等）。"""
+    try:
+        from app.chain.storage import StorageChain
+    except Exception as err:
+        logger.warning(f"CAS视频扩展：导入 StorageChain 失败，删除联动不可用：{err}")
+        return
+    current = getattr(StorageChain, "delete_media_file", None)
+    if current is None:
+        return
+    original = getattr(current, _CAS_ORIG_ATTR, None) or current
+
+    def delete_with_cas(self, fileitem, *args, **kwargs):
+        delete_self = args[0] if args else kwargs.get("delete_self", True)
+        # 原生删除前先收集，避免宿主把目录清理掉后找不到同目录文件
+        cas_paths = (
+            _collect_same_name_cas(fileitem)
+            if _delete_cas_on_delete and delete_self
+            else []
+        )
+        result = original(self, fileitem, *args, **kwargs)
+        if result and cas_paths:
+            storage = getattr(fileitem, "storage", None)
+            for cas_path in cas_paths:
+                try:
+                    cas_item = self.get_file_item(storage=storage, path=cas_path)
+                    if cas_item and self.delete_file(cas_item):
+                        logger.info(f"CAS视频扩展：已联动删除同名 CAS 文件 {cas_path}")
+                    else:
+                        logger.warning(f"CAS视频扩展：联动删除 CAS 文件失败 {cas_path}")
+                except Exception as err:
+                    logger.warning(f"CAS视频扩展：联动删除 CAS 文件异常 {cas_path}：{err}")
+        return result
+
+    setattr(delete_with_cas, _CAS_ORIG_ATTR, original)
+    StorageChain.delete_media_file = delete_with_cas
+
+
 # ---------------- OpenList/AList 上传回查兜底 ----------------
 # 背景（CAS 秒传 + MoviePilot 新版整理执行器）：
 #   1) 本地 .cas 作为跨存储 move 上传到 OpenList 目标路径 xxx.cas；
@@ -806,7 +871,7 @@ class CasFileExtender(_PluginBase):
     plugin_name = "CAS视频扩展"
     plugin_desc = "把 .cas 注入 MoviePilot 视频白名单，刷新整理链扩展名缓存；上传后以 OpenList 目录里能否查到 CAS 产出的真实视频作为上传成败的唯一判据（查到=成功并显示真实文件名/大小，查不到=失败），修复秒传后上传/核对误报。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.52"
+    plugin_version = "1.53"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "casfileextender_"
@@ -817,22 +882,28 @@ class CasFileExtender(_PluginBase):
     _keep_inner_ext: bool = True
     _upload_fallback: bool = True
     _source_dirs: str = ""
+    _delete_cas_on_delete: bool = False
 
     def init_plugin(self, config: dict = None):
-        global _upload_fallback_enabled
+        global _upload_fallback_enabled, _delete_cas_on_delete
         cfg = config or {}
         self._enabled = bool(cfg.get("enabled", False))
         self._keep_inner_ext = bool(cfg.get("keep_inner_ext", True))
         self._upload_fallback = bool(cfg.get("upload_fallback", True))
         self._source_dirs = str(cfg.get("source_dirs", "") or "")
+        self._delete_cas_on_delete = bool(cfg.get("delete_cas_on_delete", False))
         # 兜底开关由插件启用状态共同决定：插件禁用时绝不动宿主 upload
         _upload_fallback_enabled = self._enabled and self._upload_fallback
+        # 删除联动只受插件启用状态和新开关控制，与来源目录白名单无关
+        _delete_cas_on_delete = self._enabled and self._delete_cas_on_delete
         # 由插件启用状态决定是否启用过滤；禁用时已安装的类级补丁全部放行
         _set_source_dirs(self._source_dirs, self._enabled)
         if not self._enabled:
             return
         # 给整理链/目录监控的 .cas 判定加来源目录过滤（幂等，支持热更新）
         _patch_cas_path_filter()
+        # 删除文件后联动删同名 .cas（幂等；具体是否执行由模块开关实时控制）
+        _patch_storage_delete()
         # 启动横幅（INFO）：让日志页能直接确认当前加载的版本与匹配策略，
         # 避免「已更新但仍是旧代码」难以判断。平时只此一条，不刷屏。
         logger.info(
@@ -912,6 +983,25 @@ class CasFileExtender(_PluginBase):
                         "content": [
                             {
                                 "component": "VCol",
+                                "props": {"cols": 12, "md": 4},
+                                "content": [
+                                    {
+                                        "component": "VSwitch",
+                                        "props": {
+                                            "model": "delete_cas_on_delete",
+                                            "label": "删除文件时同步删除同名 CAS 文件",
+                                            "hint": "删除文件时自动删除同目录下与该文件同名的 .cas（含 xxx.mkv.cas 形式）；不受来源目录白名单限制。默认关闭。",
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "component": "VRow",
+                        "content": [
+                            {
+                                "component": "VCol",
                                 "props": {"cols": 12},
                                 "content": [
                                     {
@@ -934,6 +1024,7 @@ class CasFileExtender(_PluginBase):
             "enabled": False,
             "keep_inner_ext": True,
             "upload_fallback": True,
+            "delete_cas_on_delete": False,
             "source_dirs": "",
         }
 
