@@ -1,5 +1,5 @@
 """
-CAS视频扩展（CasFileExtender）
+CAS扩展名文件整理（CasFileExtender）
 
 让 MoviePilot 把 .cas 当作视频文件识别：
 1. 把 .cas 注入 settings.RMT_MEDIAEXT（影响实时读取扩展名的各处，如扫描、下载判断等）；
@@ -65,11 +65,11 @@ def _set_source_dirs(raw: Any, active: bool = False) -> None:
     _source_dirs = dirs
     _cas_filter_active = bool(active)
     if not active:
-        logger.info("CAS视频扩展：插件未启用，来源目录过滤不生效")
+        logger.info("CAS扩展名文件整理：插件未启用，来源目录过滤不生效")
     elif dirs:
-        logger.info(f"CAS视频扩展：来源目录白名单已载入 {len(dirs)} 个：{', '.join(dirs)}")
+        logger.info(f"CAS扩展名文件整理：来源目录白名单已载入 {len(dirs)} 个：{', '.join(dirs)}")
     else:
-        logger.info("CAS视频扩展：来源目录白名单为空，所有目录的 .cas 都不参与 CAS 整理")
+        logger.info("CAS扩展名文件整理：来源目录白名单为空，所有目录的 .cas 都不参与 CAS 整理")
 
 
 def _path_in_source_dirs(path: Any) -> bool:
@@ -124,16 +124,16 @@ def _inject_media_ext() -> bool:
     """
     settings = _load_settings()
     if settings is None:
-        logger.warning("CAS视频扩展：未定位到 settings，白名单注入失败（宿主导入路径可能变更）")
+        logger.warning("CAS扩展名文件整理：未定位到 settings，白名单注入失败（宿主导入路径可能变更）")
         return False
     ext = f".{DEFAULT_EXT}"
     exts = getattr(settings, "RMT_MEDIAEXT", None)
     if not isinstance(exts, list):
-        logger.warning(f"CAS视频扩展：RMT_MEDIAEXT 不是列表（实际 {type(exts)}），注入失败")
+        logger.warning(f"CAS扩展名文件整理：RMT_MEDIAEXT 不是列表（实际 {type(exts)}），注入失败")
         return False
     if ext not in exts:
         exts.append(ext)
-        logger.debug(f"CAS视频扩展：已将 {ext} 注入视频白名单 RMT_MEDIAEXT")
+        logger.debug(f"CAS扩展名文件整理：已将 {ext} 注入视频白名单 RMT_MEDIAEXT")
     return True
 
 
@@ -156,9 +156,9 @@ def _patch_transfer_chain() -> None:
                 setattr(tc, attr, cur)
                 changed = True
         if changed:
-            logger.debug("CAS视频扩展：已将 .cas 注入 TransferChain 媒体扩展名缓存")
+            logger.debug("CAS扩展名文件整理：已将 .cas 注入 TransferChain 媒体扩展名缓存")
     except Exception as err:
-        logger.warning(f"CAS视频扩展：刷新 TransferChain 失败：{err}")
+        logger.warning(f"CAS扩展名文件整理：刷新 TransferChain 失败：{err}")
 
 
 def _refresh_native_monitor() -> bool:
@@ -180,10 +180,10 @@ def _refresh_native_monitor() -> bool:
         if ext not in exts:
             exts.append(ext)
             dispatcher.all_exts = exts
-            logger.debug("CAS视频扩展：已将 .cas 注入目录监控分发器扩展名")
+            logger.debug("CAS扩展名文件整理：已将 .cas 注入目录监控分发器扩展名")
         return True
     except Exception as err:
-        logger.warning(f"CAS视频扩展：刷新分发器失败：{err}")
+        logger.warning(f"CAS扩展名文件整理：刷新分发器失败：{err}")
         return False
 
 
@@ -225,12 +225,12 @@ def _patch_cas_path_filter() -> None:
         _wrap_cas_path_guard(TransferChain, "_is_media_file")
         _wrap_cas_path_guard(TransferChain, "_is_allowed_file")
     except Exception as err:
-        logger.warning(f"CAS视频扩展：整理链来源目录过滤补丁失败：{err}")
+        logger.warning(f"CAS扩展名文件整理：整理链来源目录过滤补丁失败：{err}")
     try:
         from app.monitor.dispatcher import TransferDispatcher
         _wrap_cas_path_guard(TransferDispatcher, "is_transfer_candidate_path")
     except Exception as err:
-        logger.warning(f"CAS视频扩展：目录监控来源目录过滤补丁失败：{err}")
+        logger.warning(f"CAS扩展名文件整理：目录监控来源目录过滤补丁失败：{err}")
 
 
 # ---------------- 删除文件时联动删除同名 CAS 文件 ----------------
@@ -265,7 +265,7 @@ def _patch_storage_delete() -> None:
     try:
         from app.chain.storage import StorageChain
     except Exception as err:
-        logger.warning(f"CAS视频扩展：导入 StorageChain 失败，删除联动不可用：{err}")
+        logger.warning(f"CAS扩展名文件整理：导入 StorageChain 失败，删除联动不可用：{err}")
         return
     current = getattr(StorageChain, "delete_media_file", None)
     if current is None:
@@ -287,11 +287,11 @@ def _patch_storage_delete() -> None:
                 try:
                     cas_item = self.get_file_item(storage=storage, path=cas_path)
                     if cas_item and self.delete_file(cas_item):
-                        logger.info(f"CAS视频扩展：已联动删除同名 CAS 文件 {cas_path}")
+                        logger.info(f"CAS扩展名文件整理：已联动删除同名 CAS 文件 {cas_path}")
                     else:
-                        logger.warning(f"CAS视频扩展：联动删除 CAS 文件失败 {cas_path}")
+                        logger.warning(f"CAS扩展名文件整理：联动删除 CAS 文件失败 {cas_path}")
                 except Exception as err:
-                    logger.warning(f"CAS视频扩展：联动删除 CAS 文件异常 {cas_path}：{err}")
+                    logger.warning(f"CAS扩展名文件整理：联动删除 CAS 文件异常 {cas_path}：{err}")
         return result
 
     setattr(delete_with_cas, _CAS_ORIG_ATTR, original)
@@ -481,7 +481,7 @@ def _build_uploaded_fileitem(storage_oper: Any, target_dir: Any, path: Any,
             modify_time=mtime,
         )
     except Exception as err:
-        logger.warning(f"CAS视频扩展：合成上传文件项失败：{err}")
+        logger.warning(f"CAS扩展名文件整理：合成上传文件项失败：{err}")
         return None
 
 
@@ -540,14 +540,14 @@ def _list_openlist_dir(storage_oper: Any, parent: Path, verbose: bool = True) ->
                 basename=parent.name or "",
             )
         except Exception as err:
-            logger.debug(f"CAS视频扩展：构造目录项失败：{err}")
+            logger.debug(f"CAS扩展名文件整理：构造目录项失败：{err}")
         if dir_item is not None:
             try:
                 entries = list(storage_oper.list(dir_item) or [])
             except TypeError:
                 entries = list(storage_oper.list(fileitem=dir_item) or [])
     except Exception as err:
-        logger.warning(f"CAS视频扩展：查询 OpenList 目录失败：{err}")
+        logger.warning(f"CAS扩展名文件整理：查询 OpenList 目录失败：{err}")
         return []
 
     # 不再逐条打印目录清单：一次整理会多次查询同一目录，逐条 DEBUG 是日志噪音。
@@ -624,7 +624,7 @@ def _find_cas_output(storage_oper: Any, target_path: Any, basename: str,
             # 每个文件只打一条 INFO：按产出名+大小去重，杜绝中间态目标名变化导致的重复日志
             if _should_log_output(found):
                 logger.info(
-                    f"CAS视频扩展：查到 CAS 产出 {getattr(found, 'name', '?')}（{getattr(found, 'size', '?')}B），判定上传成功"
+                    f"CAS扩展名文件整理：查到 CAS 产出 {getattr(found, 'name', '?')}（{getattr(found, 'size', '?')}B），判定上传成功"
                 )
             return found
         if i + 1 < rounds:
@@ -643,7 +643,7 @@ def _patch_alist_upload() -> None:
     try:
         from app.modules.filemanager.storages.alist import Alist
     except Exception as err:
-        logger.warning(f"CAS视频扩展：导入 Alist 失败，无法启用上传兜底：{err}")
+        logger.warning(f"CAS扩展名文件整理：导入 Alist 失败，无法启用上传兜底：{err}")
         return
 
     # 热更新重装：当前 Alist.upload 可能仍是上一次安装的旧 wrapper。
@@ -656,7 +656,7 @@ def _patch_alist_upload() -> None:
     marked_strict = getattr(current_strict, _CAS_ORIG_ATTR, None)
     base_strict = marked_strict if marked_strict is not None else current_strict
     if base_upload is None:
-        logger.warning("CAS视频扩展：Alist.upload 不可用，跳过补丁安装")
+        logger.warning("CAS扩展名文件整理：Alist.upload 不可用，跳过补丁安装")
         return
 
     _orig_alist_upload = base_upload
@@ -679,7 +679,7 @@ def _patch_alist_upload() -> None:
         # 来源目录白名单：非白名单目录下的 .cas 不做秒传兜底，交回原生结果
         if not _is_cas_source_allowed(path):
             logger.debug(
-                f"CAS视频扩展：源文件 {Path(str(path)).name} 不在来源目录白名单，跳过秒传兜底"
+                f"CAS扩展名文件整理：源文件 {Path(str(path)).name} 不在来源目录白名单，跳过秒传兜底"
             )
             return result
         if not _is_openlist_storage(self):
@@ -693,7 +693,7 @@ def _patch_alist_upload() -> None:
         # 交给后续真正带中文整理名的那次 upload 判定。
         if not new_name or str(new_name).lower() == src_name.lower():
             logger.debug(
-                f"CAS视频扩展：上传 .cas（{src_name}）未带整理后目标名或仍是源名，"
+                f"CAS扩展名文件整理：上传 .cas（{src_name}）未带整理后目标名或仍是源名，"
                 "属中间态，跳过查询（等待 MP 重命名后的上传）"
             )
             return result
@@ -710,7 +710,7 @@ def _patch_alist_upload() -> None:
             real_name = _name_without_cas(target_name) or None
             basename = Path(real_name or target_name).stem
         except Exception as err:
-            logger.debug(f"CAS视频扩展：解析目标路径失败：{err}")
+            logger.debug(f"CAS扩展名文件整理：解析目标路径失败：{err}")
             return result
 
         # 唯一判据（二值）：查询 OpenList 目标目录里 CAS 实际产出的视频（短轮询等异步恢复）。
@@ -729,7 +729,7 @@ def _patch_alist_upload() -> None:
             src_real = _name_without_cas(src_name) or None
             if src_real and src_real.lower() != str(real_name or "").lower():
                 logger.debug(
-                    f"CAS视频扩展：常规目标名未命中，用源文件名兜底重试：{src_real}"
+                    f"CAS扩展名文件整理：常规目标名未命中，用源文件名兜底重试：{src_real}"
                 )
                 output = _find_cas_output(
                     self, target_path, Path(src_real).stem,
@@ -737,7 +737,7 @@ def _patch_alist_upload() -> None:
                 )
         if output is None:
             logger.warning(
-                f"CAS视频扩展：OpenList 目标目录未发现 {target_name} 对应的 CAS 产出视频，"
+                f"CAS扩展名文件整理：OpenList 目标目录未发现 {target_name} 对应的 CAS 产出视频，"
                 "判定上传失败"
             )
             return None
@@ -778,7 +778,7 @@ def _patch_alist_upload() -> None:
             # 需靠 get_item_strict 兜底返回一致 size 的合成项（核对只看 size/type/fileid）。
             return new_item
         except Exception as err:
-            logger.warning(f"CAS视频扩展：用实际文件替换上传结果失败：{err}")
+            logger.warning(f"CAS扩展名文件整理：用实际文件替换上传结果失败：{err}")
             return result
 
     def get_item_strict_with_cas(self, path: Any, *args, **kwargs):
@@ -848,12 +848,12 @@ def _patch_alist_upload() -> None:
                     modify_time=modify_time,
                 )
             except Exception as err:
-                logger.warning(f"CAS视频扩展：严格查询兜底合成文件项失败：{err}")
+                logger.warning(f"CAS扩展名文件整理：严格查询兜底合成文件项失败：{err}")
                 return None
         # 核对已收口，主动清理登记，避免同一路径后续整理读到旧 size
         _forget_cas_target(path)
         logger.debug(
-            f"CAS视频扩展：{path_str} 核对通过（凭产出视频 {real_name} 合成文件项）"
+            f"CAS扩展名文件整理：{path_str} 核对通过（凭产出视频 {real_name} 合成文件项）"
         )
         return item
 
@@ -868,10 +868,10 @@ def _patch_alist_upload() -> None:
 
 class CasFileExtender(_PluginBase):
     # 插件元信息
-    plugin_name = "CAS视频扩展"
+    plugin_name = "CAS扩展名文件整理"
     plugin_desc = "把 .cas 注入 MoviePilot 视频白名单，刷新整理链扩展名缓存；上传后以 OpenList 目录里能否查到 CAS 产出的真实视频作为上传成败的唯一判据（查到=成功并显示真实文件名/大小，查不到=失败），修复秒传后上传/核对误报。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.53"
+    plugin_version = "1.54"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "casfileextender_"
@@ -907,7 +907,7 @@ class CasFileExtender(_PluginBase):
         # 启动横幅（INFO）：让日志页能直接确认当前加载的版本与匹配策略，
         # 避免「已更新但仍是旧代码」难以判断。平时只此一条，不刷屏。
         logger.info(
-            f"CAS视频扩展：v{self.plugin_version} 已加载（上传 .cas 到 OpenList 后，"
+            f"CAS扩展名文件整理：v{self.plugin_version} 已加载（上传 .cas 到 OpenList 后，"
             "按目标文件名匹配网盘真实产出判定成败）"
         )
         # 启用时刷新各处扩展名缓存（.cas 识别是全局行为，但受启用开关控制）
@@ -1094,7 +1094,7 @@ class CasFileExtender(_PluginBase):
             new = f"{inner}.{DEFAULT_EXT}"
             if old.lower() != new.lower():
                 rename_dict["fileExt"] = new
-                logger.info(f"CAS视频扩展：重命名扩展名 {old or '空'} -> {new}")
+                logger.info(f"CAS扩展名文件整理：重命名扩展名 {old or '空'} -> {new}")
 
     if _EVENT_OK and getattr(ChainEventType, "TransferRename", None) is not None:
 
@@ -1125,8 +1125,8 @@ class CasFileExtender(_PluginBase):
             new_str = render_str[: -len(DEFAULT_EXT) - 1] + f"{inner}.{DEFAULT_EXT}"
             data.updated = True
             data.updated_str = new_str
-            data.source = "CAS视频扩展"
-            logger.info(f"CAS视频扩展：修正目标文件名 {render_str} -> {new_str}")
+            data.source = "CAS扩展名文件整理"
+            logger.info(f"CAS扩展名文件整理：修正目标文件名 {render_str} -> {new_str}")
 
     def stop_service(self):
         pass
