@@ -32,7 +32,7 @@ MoviePilot 第三方插件库（V3），收录自用插件，用于增强 MovieP
 | 15 | 📦 TG机器人压缩包提取 (TgArchiveGrabber) | v1.5.4 | 机器人版自动解压：长轮询实时接收，仅处理指定用户转发，Telegram 回复处理结果 | Telegram,群组,下载,解压 |
 | 16 | 🧹 整理刮削清理 (ScrapeReorgClean) | v1.0.3 | 重新整理媒体后自动清理不再匹配媒体文件的孤儿刮削文件 | 工具,刮削,整理 |
 | 17 | 🎞️ CAS扩展名文件整理 (CasFileExtender) | v1.2.0 | 把 .cas 注入视频白名单并刷新原生目录监控，使其把 .cas 当作视频文件识别（无其他功能） | 媒体,扩展名 |
-| 18 | 🏷️ Emby 标签清理 (EmbyTagCleaner) | v1.0.1 | 一键清除 Emby 所有媒体项目的 Tags / TagItems 标签，支持先预览再确认清除 | 媒体库,Emby,工具 |
+| 18 | 🏷️ Emby 标签清理 (EmbyTagCleaner) | v1.0.2 | 一键清除 Emby 所有媒体项目的 Tags / TagItems 标签，支持先预览再确认清除 | 媒体库,Emby,工具 |
 
 ## 🧩 插件详情
 
@@ -363,9 +363,9 @@ v1.2.0 · 媒体,扩展名 · 把 .cas 注入视频白名单并刷新原生目�
 </details>
 
 <details>
-<summary><b>18. 🏷️ Emby 标签清理 (EmbyTagCleaner) —— v1.0.1</b></summary>
+<summary><b>18. 🏷️ Emby 标签清理 (EmbyTagCleaner) —— v1.0.2</b></summary>
 
-v1.0.1 · 媒体库,Emby,工具 · 一键清除 Emby 所有媒体项目的 Tags / TagItems 标签，支持先预览再确认清除
+v1.0.2 · 媒体库,Emby,工具 · 一键清除 Emby 所有媒体项目的 Tags / TagItems 标签，支持先预览再确认清除
 
 * 功能：扫描 Emby 全部媒体项目（可按用户与媒体类型过滤），清除每个项目上的 `Tags` / `TagItems`；只修改 Emby 项目元数据，不删除 Emby 标签字典，也不修改媒体文件。
 * 标签：媒体库,Emby,工具
@@ -379,10 +379,11 @@ v1.0.1 · 媒体库,Emby,工具 · 一键清除 Emby 所有媒体项目的 Tags 
   * 清除后刷新 Emby 项目（默认关闭，避免 NFO 重新写回标签）。
 * 特点：
   * 🔍 详情页先「预览带标签项目」，只统计不修改；
-  * 🧹 「确认清除全部标签」按「读取完整 item → 仅置空 Tags / TagItems → 回写 → 回读校验」执行，保留其他元数据；
+  * 🧹 「确认清除全部标签」优先调用 Emby 官方 `POST /Items/{Id}/Tags/Delete` 按 `NameIdPair` 精确删除，整项回写仅作兜底，最后回读校验；
   * 🔐 双重保护：插件必须启用，且必须单独打开「允许清除」；
   * 📜 执行记录持久化保存，最多保留 50 条。
 * 更新说明：
+  * v1.0.2：修复整项回写后界面仍显示标签的问题：改为优先调用 Emby 官方 `POST /Items/{Id}/Tags/Delete`，按 `NameIdPair` 精确删除每个标签，整项回写仅作兜底。
   * v1.0.1：修复新版 Emby 漏判：列表接口用 `TagItems` 返回标签而 `Tags` 常为空，现同时识别并清空两个字段，回读也按两个字段校验。
   * v1.0.0：首次发布。
 

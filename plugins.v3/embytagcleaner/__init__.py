@@ -46,7 +46,7 @@ class EmbyTagCleaner(_PluginBase):
     plugin_name = "Emby 标签清理"
     plugin_desc = "一键清除 Emby 所有媒体项目的 Tags 标签，支持先预览再确认清除；只改 Emby 项目 Tags，不动其他元数据和媒体文件。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.0.1"
+    plugin_version = "1.0.2"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "embytagcleaner_"
@@ -435,25 +435,38 @@ class EmbyTagCleaner(_PluginBase):
 
     # ---------------- 扫描与清除 ----------------
     @staticmethod
-    def _item_tags(item: dict) -> List[str]:
-        """兼容 Emby 新版：列表接口把标签放在 TagItems，Tags 可能始终为空。"""
-        result: List[str] = []
+    def _item_tag_pairs(item: dict) -> List[Dict[str, str]]:
+        """提取 Emby Tags/Delete 接口需要的 NameIdPair 列表。"""
+        result: List[Dict[str, str]] = []
+        seen = set()
 
         raw_tags = item.get("Tags") or []
         if isinstance(raw_tags, list):
             for value in raw_tags:
                 name = str(value).strip()
-                if name and name not in result:
-                    result.append(name)
+                if name and name not in seen:
+                    seen.add(name)
+                    result.append({"Name": name, "Id": ""})
 
         raw_tag_items = item.get("TagItems") or []
         if isinstance(raw_tag_items, list):
             for value in raw_tag_items:
-                name = str(value.get("Name") or "").strip() if isinstance(value, dict) else str(value).strip()
-                if name and name not in result:
-                    result.append(name)
+                if isinstance(value, dict):
+                    name = str(value.get("Name") or "").strip()
+                    tag_id = str(value.get("Id") or "").strip()
+                else:
+                    name = str(value).strip()
+                    tag_id = ""
+                if name and name not in seen:
+                    seen.add(name)
+                    result.append({"Name": name, "Id": tag_id})
 
         return result
+
+    @staticmethod
+    def _item_tags(item: dict) -> List[str]:
+        """兼容 Emby 新版：列表接口把标签放在 TagItems，Tags 可能始终为空。"""
+        return [pair["Name"] for pair in EmbyTagCleaner._item_tag_pairs(item)]
 
     def _collect_tagged_items(self, client: Dict[str, str], user_id: str) -> Tuple[List[dict], int, int, str]:
         """分页拉取用户可见媒体项，返回带 Tags / TagItems 的项目。"""
@@ -506,38 +519,60 @@ class EmbyTagCleaner(_PluginBase):
 
         return tagged, scanned, total, ""
 
-    def _clear_one_item(self, client: Dict[str, str], user_id: str, item_id: str) -> Tuple[bool, str]:
-        """读取完整 item，仅把 Tags / TagItems 置空后回写，并回读校验。"""
-        full = self._request(client, "GET", f"/emby/Users/{user_id}/Items/{item_id}")
-        if not isinstance(full, dict):
-            return False, "读取 item 失败"
-
-        payload = dict(full)
-        payload["Tags"] = []
-        payload["TagItems"] = []
-        first_error = ""
-        try:
-            self._request(client, "POST", f"/emby/Items/{item_id}", payload=payload)
-        except Exception as err:  # noqa: BLE001
-            first_error = str(err)
-            try:
-                self._request(client, "POST", f"/emby/Items/{item_id}",
-                              payload={"Id": item_id, "Tags": [], "TagItems": []})
-            except Exception as fallback_err:  # noqa: BLE001
-                return False, f"写回失败：{first_error}；最小字段回退也失败：{fallback_err}"
-
-        check = self._request(client, "GET", f"/emby/Users/{user_id}/Items/{item_id}")
-        if isinstance(check, dict) and self._item_tags(check):
-            return False, "回读仍存在 Tags / TagItems"
-
+    def _finish_clear(self, client: Dict[str, str], item_id: str, detail: str) -> Tuple[bool, str]:
+        """清除成功后的可选刷新；默认不刷新，避免 NFO 把标签写回。"""
         if self._refresh_after_clear:
             try:
                 self._request(client, "POST", f"/emby/Items/{item_id}/Refresh",
                               params={"Recursive": "true"})
             except Exception as err:  # noqa: BLE001
-                return True, f"标签已清除，但刷新失败：{err}"
+                suffix = f"标签已清除，但刷新失败：{err}"
+                return True, f"{detail}；{suffix}" if detail else suffix
+        return True, detail
 
-        return True, first_error
+    def _clear_one_item(self, client: Dict[str, str], user_id: str, item_id: str,
+                        tag_names: Optional[List[str]] = None) -> Tuple[bool, str]:
+        """优先用 Emby 官方 Tags/Delete 删除标签，失败再整项回写兜底。"""
+        full = self._request(client, "GET", f"/emby/Users/{user_id}/Items/{item_id}")
+        if not isinstance(full, dict):
+            return False, "读取 item 失败"
+
+        pairs = self._item_tag_pairs(full)
+        if not pairs and tag_names:
+            pairs = [{"Name": str(name).strip(), "Id": ""}
+                     for name in tag_names if str(name).strip()]
+
+        errors: List[str] = []
+        if pairs:
+            try:
+                self._request(client, "POST", f"/emby/Items/{item_id}/Tags/Delete",
+                              payload={"Tags": pairs})
+                check = self._request(client, "GET", f"/emby/Users/{user_id}/Items/{item_id}")
+                if not (isinstance(check, dict) and self._item_tags(check)):
+                    return self._finish_clear(client, item_id, "")
+                errors.append("Tags/Delete 后回读仍有标签")
+            except Exception as err:  # noqa: BLE001
+                errors.append(f"Tags/Delete 失败：{err}")
+
+        payload = dict(full)
+        payload["Tags"] = []
+        payload["TagItems"] = []
+        try:
+            self._request(client, "POST", f"/emby/Items/{item_id}", payload=payload)
+        except Exception as err:  # noqa: BLE001
+            errors.append(f"整项回写失败：{err}")
+            try:
+                self._request(client, "POST", f"/emby/Items/{item_id}",
+                              payload={"Id": item_id, "Tags": [], "TagItems": []})
+            except Exception as fallback_err:  # noqa: BLE001
+                errors.append(f"最小字段回退也失败：{fallback_err}")
+                return False, "；".join(errors)
+
+        check = self._request(client, "GET", f"/emby/Users/{user_id}/Items/{item_id}")
+        if isinstance(check, dict) and self._item_tags(check):
+            errors.append("回读仍存在 Tags / TagItems")
+            return False, "；".join(errors)
+        return self._finish_clear(client, item_id, "；".join(errors))
 
     def _clear_all_tags(self) -> Dict[str, Any]:
         client, error = self._resolve_client()
@@ -564,7 +599,7 @@ class EmbyTagCleaner(_PluginBase):
         success_count = 0
         failures: List[dict] = []
         for item in tagged:
-            ok, detail = self._clear_one_item(client, user_id, item["Id"])
+            ok, detail = self._clear_one_item(client, user_id, item["Id"], item["Tags"])
             if ok:
                 success_count += 1
             else:

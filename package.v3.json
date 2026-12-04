@@ -70,12 +70,13 @@
     "name": "Emby 标签清理",
     "description": "一键清除 Emby 所有媒体项目的 Tags / TagItems 标签，支持先预览再确认清除；只改 Emby 项目标签，不动其他元数据和媒体文件。",
     "labels": "媒体库,Emby,工具",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "icon": "Moviepilot_A.png",
     "author": "gldl137",
     "author_url": "https://github.com/gldl137/MoviePilot-Plugins",
     "level": 1,
     "history": {
+      "v1.0.2": "修复整项回写后界面仍显示标签的问题：改为优先调用 Emby 官方「POST /Items/{Id}/Tags/Delete」，按 NameIdPair 精确删除每个标签，整项回写仅作兜底。",
       "v1.0.1": "修复新版 Emby 漏判：列表接口用 TagItems 返回标签而 Tags 常为空，现同时识别并清空 Tags / TagItems，回读也按两个字段校验。",
       "v1.0.0": "首次发布：详情页支持预览与确认清除，按「读取完整 item → 仅置空 Tags → 回写 → 回读校验」清除 Emby 所有媒体项标签；需启用插件并单独打开「允许清除」，默认不刷新，避免 NFO 重新写回标签。"
     }
