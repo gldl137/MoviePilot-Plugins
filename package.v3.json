@@ -66,6 +66,19 @@
       "v1.0.0": "首次发布。"
     }
   },
+  "EmbyTagCleaner": {
+    "name": "Emby 标签清理",
+    "description": "一键清除 Emby 所有媒体项目的 Tags 标签，支持先预览再确认清除；只改 Emby 项目 Tags，不动其他元数据和媒体文件。",
+    "labels": "媒体库,Emby,工具",
+    "version": "1.0.0",
+    "icon": "Moviepilot_A.png",
+    "author": "gldl137",
+    "author_url": "https://github.com/gldl137/MoviePilot-Plugins",
+    "level": 1,
+    "history": {
+      "v1.0.0": "首次发布：详情页支持预览与确认清除，按「读取完整 item → 仅置空 Tags → 回写 → 回读校验」清除 Emby 所有媒体项标签；需启用插件并单独打开「允许清除」，默认不刷新，避免 NFO 重新写回标签。"
+    }
+  },
   "MusicFileOrganizer": {
     "name": "音乐整理",
     "description": "监控指定目录音频文件，按规则自动整理音乐文件",
