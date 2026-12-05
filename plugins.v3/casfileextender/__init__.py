@@ -15,6 +15,7 @@ CAS扩展名文件整理（CasFileExtender）
 必须直接刷新这些已实例化对象的缓存列表。
 """
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -497,6 +498,41 @@ def _cas_target_from_history(chain: Any, history: Any) -> Tuple[Any, str, Any]:
     return fallback
 
 
+def _delete_cas_for_anchor(chain: Any, anchor: Any, oper: Any = None) -> Any:
+    """按锚点整理记录反查并删除关联 CAS 文件与记录，返回被处理的 CAS 记录。"""
+    oper = oper or _get_transfer_history_oper()
+    if oper is None:
+        return None
+    cas_history = _find_cas_history(oper, anchor)
+    if not cas_history:
+        logger.debug("CAS扩展名文件整理：整理历史中未找到同剧集同集 CAS 记录，跳过")
+        return None
+
+    cas_item, cas_path, _ = _cas_target_from_history(chain, cas_history)
+    file_gone = False
+    if not cas_item:
+        file_gone = True
+    else:
+        try:
+            file_gone = bool(chain.delete_file(cas_item))
+        except Exception as err:
+            logger.warning(f"CAS扩展名文件整理：联动删除 CAS 文件异常 {cas_path}：{err}")
+
+    if not file_gone:
+        logger.warning(f"CAS扩展名文件整理：联动删除 CAS 文件失败 {cas_path}，保留整理记录")
+        return None
+
+    anchor_id = getattr(anchor, "id", None)
+    history_id = getattr(cas_history, "id", None)
+    if history_id is not None and history_id != anchor_id:
+        try:
+            oper.delete(history_id)
+        except Exception as err:
+            logger.warning(f"CAS扩展名文件整理：删除 CAS 整理记录失败 id={history_id}：{err}")
+    logger.info(f"CAS扩展名文件整理：已按整理历史联动删除 CAS 文件 {cas_path}")
+    return cas_history
+
+
 def _delete_linked_cas_from_history(chain: Any, fileitem: Any) -> None:
     """删除 .strm 后，按整理历史反查 CAS 文件与记录并联动删除。"""
     if getattr(_cas_delete_link_guard, "active", False):
@@ -510,32 +546,7 @@ def _delete_linked_cas_from_history(chain: Any, fileitem: Any) -> None:
         if not anchor:
             logger.debug("CAS扩展名文件整理：删除 .strm 但未找到对应整理记录，跳过 CAS 联动")
             return
-        cas_history = _find_cas_history(oper, anchor)
-        if not cas_history:
-            logger.debug("CAS扩展名文件整理：整理历史中未找到同剧集同集 CAS 记录，跳过")
-            return
-
-        cas_item, cas_path, _ = _cas_target_from_history(chain, cas_history)
-        file_gone = False
-        if not cas_item:
-            file_gone = True
-        else:
-            try:
-                file_gone = bool(chain.delete_file(cas_item))
-            except Exception as err:
-                logger.warning(f"CAS扩展名文件整理：联动删除 CAS 文件异常 {cas_path}：{err}")
-
-        if file_gone:
-            anchor_id = getattr(anchor, "id", None)
-            history_id = getattr(cas_history, "id", None)
-            if history_id is not None and history_id != anchor_id:
-                try:
-                    oper.delete(history_id)
-                except Exception as err:
-                    logger.warning(f"CAS扩展名文件整理：删除 CAS 整理记录失败 id={history_id}：{err}")
-            logger.info(f"CAS扩展名文件整理：已按整理历史联动删除 CAS 文件 {cas_path}")
-        else:
-            logger.warning(f"CAS扩展名文件整理：联动删除 CAS 文件失败 {cas_path}，保留整理记录")
+        _delete_cas_for_anchor(chain, anchor, oper=oper)
     finally:
         _cas_delete_link_guard.active = False
 
@@ -607,6 +618,79 @@ def _patch_storage_delete() -> None:
 
     setattr(delete_with_cas, _CAS_ORIG_ATTR, original)
     StorageChain.delete_media_file = delete_with_cas
+
+
+# ---------------- 兼容 Emby同步删除云盘：在它清历史前处理 CAS ----------------
+_EMBY_DELETE_ORIG_ATTR = "_casfileextender_orig_delete_local_files"
+_emby_patch_scheduled: bool = False
+
+
+def _find_emby_delete_class() -> Any:
+    """从已加载模块里找 Emby 插件类，不主动导入第三方插件。"""
+    for name, mod in list(sys.modules.items()):
+        if not name.endswith("embysyncdeletioncloud"):
+            continue
+        cls = getattr(mod, "embysyncdeletioncloud", None)
+        if cls and hasattr(cls, "_delete_local_files"):
+            return cls
+    return None
+
+
+def _patch_emby_sync_delete() -> bool:
+    """幂等包裹 Emby 本地删除：趁整理记录还在，先联动删 CAS 文件与记录。"""
+    cls = _find_emby_delete_class()
+    if cls is None:
+        return False
+    current = getattr(cls, "_delete_local_files", None)
+    if current is None or getattr(current, _EMBY_DELETE_ORIG_ATTR, None):
+        return current is not None
+    original = getattr(current, _EMBY_DELETE_ORIG_ATTR, None) or current
+
+    def delete_local_files_with_cas(self, transfer_history, *args, **kwargs):
+        if (
+            _delete_cas_on_delete
+            and transfer_history
+            and not getattr(_cas_delete_link_guard, "active", False)
+        ):
+            _cas_delete_link_guard.active = True
+            try:
+                from app.chain.storage import StorageChain
+                chain = StorageChain()
+                oper = _get_transfer_history_oper()
+                handled = set()
+                for anchor in list(transfer_history or []):
+                    if not anchor:
+                        continue
+                    anchor_id = getattr(anchor, "id", None)
+                    if anchor_id in handled:
+                        continue
+                    anchor_paths = [
+                        _history_side_info(anchor, side)[0] for side in ("dest", "src")
+                    ]
+                    if not any(path.lower().endswith(".strm") for path in anchor_paths):
+                        continue
+                    handled.add(anchor_id)
+                    cas_history = _delete_cas_for_anchor(chain, anchor, oper=oper)
+                    if cas_history is not None:
+                        handled.add(getattr(cas_history, "id", None))
+            except Exception as err:
+                logger.warning(f"CAS扩展名文件整理：Emby 删除前联动 CAS 异常：{err}")
+            finally:
+                _cas_delete_link_guard.active = False
+        return original(self, transfer_history, *args, **kwargs)
+
+    setattr(delete_local_files_with_cas, _EMBY_DELETE_ORIG_ATTR, original)
+    cls._delete_local_files = delete_local_files_with_cas
+    logger.info("CAS扩展名文件整理：已安装 Emby 同步删除 CAS 联动补丁")
+    return True
+
+
+def _retry_patch_emby_sync_delete(attempt: int = 0) -> None:
+    """Emby 插件可能晚于本插件加载，延迟重试几次。"""
+    if _patch_emby_sync_delete():
+        return
+    if attempt < 5:
+        threading.Timer(2 ** attempt, _retry_patch_emby_sync_delete, args=(attempt + 1,)).start()
 
 
 # ---------------- MP 自动跳过整理时删除 .cas 源文件 ----------------
@@ -1247,7 +1331,7 @@ class CasFileExtender(_PluginBase):
     plugin_name = "CAS扩展名文件整理"
     plugin_desc = "把 .cas 注入 MoviePilot 视频白名单，刷新整理链扩展名缓存；上传后以 OpenList 目录里能否查到 CAS 产出的真实视频作为上传成败的唯一判据（查到=成功并显示真实文件名/大小，查不到=失败），修复秒传后上传/核对误报。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.60"
+    plugin_version = "1.61"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "casfileextender_"
@@ -1262,7 +1346,7 @@ class CasFileExtender(_PluginBase):
     _delete_cas_on_skip: bool = False
 
     def init_plugin(self, config: dict = None):
-        global _upload_fallback_enabled, _delete_cas_on_delete, _delete_cas_on_skip
+        global _upload_fallback_enabled, _delete_cas_on_delete, _delete_cas_on_skip, _emby_patch_scheduled
         cfg = config or {}
         self._enabled = bool(cfg.get("enabled", False))
         self._keep_inner_ext = bool(cfg.get("keep_inner_ext", True))
@@ -1283,6 +1367,10 @@ class CasFileExtender(_PluginBase):
         _patch_cas_path_filter()
         # 删除文件后联动删 .cas（幂等；具体是否执行由模块开关实时控制）
         _patch_storage_delete()
+        # Emby 同步删除插件先清历史再直接删文件，需在其删除前抢先处理 CAS
+        if not _patch_emby_sync_delete() and not _emby_patch_scheduled:
+            _emby_patch_scheduled = True
+            threading.Timer(2, _retry_patch_emby_sync_delete, args=(1,)).start()
         # MP 自动跳过整理时删 .cas 源文件（hook 日志器，幂等）
         _patch_logger_for_skip_delete()
         # 启动横幅（INFO）：让日志页能直接确认当前加载的版本与匹配策略，
@@ -1373,7 +1461,7 @@ class CasFileExtender(_PluginBase):
                                         "props": {
                                             "model": "delete_cas_on_delete",
                                             "label": "同步删除cas文件",
-                                            "hint": "删除文件时联动删除 .cas：删除 .strm 时按整理历史反查同一媒体/同季同集/同一 CAS 库目录的 .cas 记录，删除其 CAS 文件和整理记录；删除其他文件时仍只删同名 .cas（含 xxx.mkv.cas）。不受来源目录白名单限制。默认关闭。",
+                                            "hint": "删除文件时联动删除 .cas：删除 .strm 时按整理历史反查同一媒体/同季同集/同一 CAS 库目录的 .cas 记录，删除其 CAS 文件和整理记录；兼容 Emby 同步删除云盘（在其清历史前抢先处理）；删除其他文件时仍只删同名 .cas（含 xxx.mkv.cas）。不受来源目录白名单限制。默认关闭。",
                                         },
                                     }
                                 ],
