@@ -298,20 +298,37 @@ def _patch_cas_path_filter() -> None:
         logger.warning(f"CAS扩展名文件整理：目录监控来源目录过滤补丁失败：{err}")
 
 
-# ---------------- 删除文件时联动删除同名 CAS 文件 ----------------
+# ---------------- 删除文件时联动删除 CAS 文件 ----------------
 _delete_cas_on_delete: bool = False
 
 
-def _collect_same_name_cas(fileitem: Any) -> List[Path]:
-    """同目录下与被删文件同名的 .cas（含 xxx.mkv.cas 这类内层扩展名形式）。"""
+def _collect_cas_on_delete(fileitem: Any) -> List[Path]:
+    """收集删除文件时联动删除的 .cas。
+
+    删除 .strm 时不再要求同名：直接清理其所在目录下的全部 .cas，
+    以覆盖 CAS 源文件被整理重命名后的场景；删除其他文件时维持原有同名规则。
+    """
     path = getattr(fileitem, "path", None)
     if not path or getattr(fileitem, "type", "") != "file":
         return []
     try:
         p = Path(str(path))
-        stem, parent = p.stem, p.parent
+        parent = p.parent
     except Exception:
         return []
+
+    # 只处理直接同目录；不递归子目录，也不碰非 .cas 文件
+    if p.suffix.lower() == ".strm":
+        try:
+            return sorted(
+                candidate
+                for candidate in parent.iterdir()
+                if candidate.is_file() and candidate.suffix.lower() == f".{DEFAULT_EXT}"
+            )
+        except Exception:
+            return []
+
+    stem = p.stem
     names = {f"{stem}.{DEFAULT_EXT}"}
     names.update(f"{stem}{ext}.{DEFAULT_EXT}" for ext in INNER_VIDEO_EXTS)
     found: List[Path] = []
@@ -326,7 +343,7 @@ def _collect_same_name_cas(fileitem: Any) -> List[Path]:
 
 
 def _patch_storage_delete() -> None:
-    """给 StorageChain.delete_media_file 加删除后联动删同名 .cas 的钩子（类级、幂等）。"""
+    """给 StorageChain.delete_media_file 加删除后联动删 .cas 的钩子（类级、幂等）。"""
     try:
         from app.chain.storage import StorageChain
     except Exception as err:
@@ -341,7 +358,7 @@ def _patch_storage_delete() -> None:
         delete_self = args[0] if args else kwargs.get("delete_self", True)
         # 原生删除前先收集，避免宿主把目录清理掉后找不到同目录文件
         cas_paths = (
-            _collect_same_name_cas(fileitem)
+            _collect_cas_on_delete(fileitem)
             if _delete_cas_on_delete and delete_self
             else []
         )
@@ -352,7 +369,7 @@ def _patch_storage_delete() -> None:
                 try:
                     cas_item = self.get_file_item(storage=storage, path=cas_path)
                     if cas_item and self.delete_file(cas_item):
-                        logger.info(f"CAS扩展名文件整理：已联动删除同名 CAS 文件 {cas_path}")
+                        logger.info(f"CAS扩展名文件整理：已联动删除 CAS 文件 {cas_path}")
                     else:
                         logger.warning(f"CAS扩展名文件整理：联动删除 CAS 文件失败 {cas_path}")
                 except Exception as err:
@@ -1001,7 +1018,7 @@ class CasFileExtender(_PluginBase):
     plugin_name = "CAS扩展名文件整理"
     plugin_desc = "把 .cas 注入 MoviePilot 视频白名单，刷新整理链扩展名缓存；上传后以 OpenList 目录里能否查到 CAS 产出的真实视频作为上传成败的唯一判据（查到=成功并显示真实文件名/大小，查不到=失败），修复秒传后上传/核对误报。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.58"
+    plugin_version = "1.59"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "casfileextender_"
@@ -1035,7 +1052,7 @@ class CasFileExtender(_PluginBase):
             return
         # 给整理链/目录监控的 .cas 判定加来源目录过滤（幂等，支持热更新）
         _patch_cas_path_filter()
-        # 删除文件后联动删同名 .cas（幂等；具体是否执行由模块开关实时控制）
+        # 删除文件后联动删 .cas（幂等；具体是否执行由模块开关实时控制）
         _patch_storage_delete()
         # MP 自动跳过整理时删 .cas 源文件（hook 日志器，幂等）
         _patch_logger_for_skip_delete()
@@ -1126,8 +1143,8 @@ class CasFileExtender(_PluginBase):
                                         "component": "VSwitch",
                                         "props": {
                                             "model": "delete_cas_on_delete",
-                                            "label": "同步删除同名cas文件",
-                                            "hint": "删除文件时自动删除同目录下与该文件同名的 .cas（含 xxx.mkv.cas 形式）；不受来源目录白名单限制。默认关闭。",
+                                            "label": "同步删除cas文件",
+                                            "hint": "删除文件时自动删除同目录下的 .cas：删除 .strm 时清理该目录全部 .cas（不要求同名），删除其他文件时仍只删同名 .cas（含 xxx.mkv.cas）；不受来源目录白名单限制。默认关闭。",
                                         },
                                     }
                                 ],
