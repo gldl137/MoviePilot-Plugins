@@ -552,27 +552,53 @@ def _delete_linked_cas_from_history(chain: Any, fileitem: Any) -> None:
         _cas_delete_link_guard.active = False
 
 
-def _collect_same_name_cas(fileitem: Any) -> List[Path]:
-    """非 .strm 文件仍按同名规则收集同目录 .cas（含 xxx.mkv.cas）。"""
+def _collect_cas_in_dirs(directories: Any) -> List[Path]:
+    """收集给定目录下所有 .cas（只处理直接子文件，不递归）。"""
+    if isinstance(directories, (str, Path)):
+        directories = [directories]
+    dirs = set()
+    for value in directories or []:
+        if not value:
+            continue
+        try:
+            dirs.add(Path(str(value)))
+        except Exception:
+            continue
+    found = set()
+    for directory in dirs:
+        try:
+            for candidate in directory.iterdir():
+                if candidate.is_file() and candidate.suffix.lower() == f".{DEFAULT_EXT}":
+                    found.add(candidate)
+        except Exception:
+            continue
+    return sorted(found)
+
+
+def _collect_cas_for_delete_target(fileitem: Any) -> List[Path]:
+    """删除文件取父目录，删除目录取自身；无论什么文件都清掉该目录所有 .cas。"""
     path = getattr(fileitem, "path", None)
-    if not path or getattr(fileitem, "type", "") != "file":
+    if not path:
         return []
     try:
         p = Path(str(path))
-        stem, parent = p.stem, p.parent
+        directory = p if getattr(fileitem, "type", "") == "dir" else p.parent
     except Exception:
         return []
-    names = {f"{stem}.{DEFAULT_EXT}"}
-    names.update(f"{stem}{ext}.{DEFAULT_EXT}" for ext in INNER_VIDEO_EXTS)
-    found: List[Path] = []
-    for name in sorted(names):
-        candidate = parent / name
+    return _collect_cas_in_dirs([directory])
+
+
+def _delete_cas_paths(chain: Any, storage: Any, cas_paths: List[Path]) -> None:
+    """逐个删除 .cas 文件；文件已不存在时按成功处理。"""
+    for cas_path in cas_paths:
         try:
-            if candidate.is_file():
-                found.append(candidate)
-        except Exception:
-            continue
-    return found
+            cas_item = chain.get_file_item(storage=storage, path=cas_path)
+            if cas_item and chain.delete_file(cas_item):
+                logger.info(f"CAS扩展名文件整理：已联动删除同目录 CAS 文件 {cas_path}")
+            elif cas_item:
+                logger.warning(f"CAS扩展名文件整理：联动删除 CAS 文件失败 {cas_path}")
+        except Exception as err:
+            logger.warning(f"CAS扩展名文件整理：联动删除 CAS 文件异常 {cas_path}：{err}")
 
 
 def _patch_storage_delete() -> None:
@@ -591,37 +617,25 @@ def _patch_storage_delete() -> None:
         if getattr(_cas_delete_link_guard, "active", False):
             return original(self, fileitem, *args, **kwargs)
         delete_self = args[0] if args else kwargs.get("delete_self", True)
+        cas_paths: List[Path] = []
+        if _delete_cas_on_delete and delete_self:
+            try:
+                cas_paths = _collect_cas_for_delete_target(fileitem)
+            except Exception as err:
+                logger.warning(f"CAS扩展名文件整理：收集同目录 CAS 文件失败：{err}")
         result = original(self, fileitem, *args, **kwargs)
-        if (
-            not result
-            or not _delete_cas_on_delete
-            or not delete_self
-            or getattr(fileitem, "type", "") != "file"
-        ):
-            return result
-        try:
-            if _normalized_path(getattr(fileitem, "path", None)).endswith(".strm"):
-                _delete_linked_cas_from_history(self, fileitem)
-                return result
-            storage = getattr(fileitem, "storage", None)
-            for cas_path in _collect_same_name_cas(fileitem):
-                try:
-                    cas_item = self.get_file_item(storage=storage, path=cas_path)
-                    if cas_item and self.delete_file(cas_item):
-                        logger.info(f"CAS扩展名文件整理：已联动删除同名 CAS 文件 {cas_path}")
-                    else:
-                        logger.warning(f"CAS扩展名文件整理：联动删除 CAS 文件失败 {cas_path}")
-                except Exception as err:
-                    logger.warning(f"CAS扩展名文件整理：联动删除 CAS 文件异常 {cas_path}：{err}")
-        except Exception as err:
-            logger.warning(f"CAS扩展名文件整理：删除联动异常：{err}")
+        if result and cas_paths:
+            try:
+                _delete_cas_paths(self, getattr(fileitem, "storage", None), cas_paths)
+            except Exception as err:
+                logger.warning(f"CAS扩展名文件整理：删除联动异常：{err}")
         return result
 
     setattr(delete_with_cas, _CAS_ORIG_ATTR, original)
     StorageChain.delete_media_file = delete_with_cas
 
 
-# ---------------- 兼容 Emby同步删除云盘：在它清历史前处理 CAS ----------------
+# ---------------- 兼容 Emby同步删除云盘：在它删文件前清理同目录 CAS ----------------
 _EMBY_DELETE_ORIG_ATTR = "_casfileextender_orig_delete_local_files"
 _emby_patch_scheduled: bool = False
 
@@ -638,7 +652,7 @@ def _find_emby_delete_class() -> Any:
 
 
 def _patch_emby_sync_delete() -> bool:
-    """幂等包裹 Emby 本地删除：趁整理记录还在，先联动删 CAS 文件与记录。"""
+    """幂等包裹 Emby 本地删除：在它删文件前清掉 strm 同目录全部 CAS。"""
     cls = _find_emby_delete_class()
     if cls is None:
         return False
@@ -657,23 +671,17 @@ def _patch_emby_sync_delete() -> bool:
             try:
                 from app.chain.storage import StorageChain
                 chain = StorageChain()
-                oper = _get_transfer_history_oper()
-                handled = set()
+                directories = set()
                 for anchor in list(transfer_history or []):
                     if not anchor:
                         continue
-                    anchor_id = getattr(anchor, "id", None)
-                    if anchor_id in handled:
-                        continue
-                    anchor_paths = [
-                        _history_side_info(anchor, side)[0] for side in ("dest", "src")
-                    ]
-                    if not any(path.lower().endswith(".strm") for path in anchor_paths):
-                        continue
-                    handled.add(anchor_id)
-                    cas_history = _delete_cas_for_anchor(chain, anchor, oper=oper)
-                    if cas_history is not None:
-                        handled.add(getattr(cas_history, "id", None))
+                    for side in ("dest", "src"):
+                        path, _ = _history_side_info(anchor, side)
+                        if path.lower().endswith(".strm"):
+                            directories.add(str(Path(path).parent))
+                cas_paths = _collect_cas_in_dirs(directories)
+                if cas_paths:
+                    _delete_cas_paths(chain, "local", cas_paths)
             except Exception as err:
                 logger.warning(f"CAS扩展名文件整理：Emby 删除前联动 CAS 异常：{err}")
             finally:
@@ -1380,7 +1388,7 @@ class CasFileExtender(_PluginBase):
     plugin_name = "CAS扩展名文件整理"
     plugin_desc = "把 .cas 注入 MoviePilot 视频白名单，刷新整理链扩展名缓存；上传后以 OpenList 目录里能否查到 CAS 产出的真实视频作为上传成败的唯一判据（查到=成功并显示真实文件名/大小，查不到=失败），修复秒传后上传/核对误报。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.62"
+    plugin_version = "1.63"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "casfileextender_"
@@ -1510,7 +1518,7 @@ class CasFileExtender(_PluginBase):
                                         "props": {
                                             "model": "delete_cas_on_delete",
                                             "label": "同步删除cas文件",
-                                            "hint": "删除文件时联动删除 .cas：删除 .strm 时按整理历史反查同一媒体/同季同集/同一 CAS 库目录的 .cas 记录，删除其 CAS 文件和整理记录；兼容 Emby 同步删除云盘（在其清历史前抢先处理）；删除其他文件时仍只删同名 .cas（含 xxx.mkv.cas）。不受来源目录白名单限制。默认关闭。",
+                                            "hint": "删除文件时无脑清理同目录 .cas：删除文件取父目录、删除目录取自身，把该目录下所有 .cas 直接删除；兼容 Emby 同步删除云盘。不递归子目录，不删非 .cas 文件。默认关闭。",
                                         },
                                     }
                                 ],
