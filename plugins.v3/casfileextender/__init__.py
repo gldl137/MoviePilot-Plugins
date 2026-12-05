@@ -845,7 +845,7 @@ def _patch_alist_upload() -> None:
             return result
 
         # 唯一判据（二值）：查询 OpenList 目标目录里 CAS 实际产出的视频（短轮询等异步恢复）。
-        # 查到 -> 上传成功，用真实文件 size/name 合成结果；
+        # 查到 -> 上传成功，历史保留 .cas 路径/名称，但 size 用真实产出文件大小；
         # 查不到 -> 上传失败，返回 None（宿主据此判定失败，不做任何伪造）。
         # 显式传入源文件名的季集号：中间态英文名那次 real/base 都是英文，
         # 靠源名季集号兜底命中网盘中文产出（这是之前季集号兜底没生效的根因）。
@@ -880,12 +880,11 @@ def _patch_alist_upload() -> None:
                              real_name=out_name, real_size=out_size,
                              real_mtime=getattr(output, "modify_time", None))
 
-        # 用 OpenList 实际查到的产出视频合成上传结果：path/name 用真实视频名、
-        # size 用真实大小，使整理历史记录（dest / dest_fileitem）显示真实视频而非 .cas。
+        # 合成上传结果：整理历史（dest / dest_fileitem）保留 .cas 路径/名称，
+        # 但 size 用 OpenList 真实产出视频的大小，避免历史只显示 344B 的 .cas。
         # 用 __build_transfer_item 合成（不带 fileid），避免后续身份核对触发 fileid 冲突。
         try:
             from types import SimpleNamespace
-            real_target_path = Path(target_dir_str) / out_name
             builder = (getattr(self, "_Alist__build_transfer_item", None)
                        or getattr(self, "__build_transfer_item", None))
             source_item = SimpleNamespace(
@@ -894,22 +893,22 @@ def _patch_alist_upload() -> None:
             )
             new_item = None
             if callable(builder):
-                new_item = builder(source_item, real_target_path)
+                new_item = builder(source_item, target_path)
             if new_item is None:
                 from app.schemas.file import FileItem
                 schema = getattr(type(self), "schema", None)
                 storage_value = getattr(schema, "value", "alist") if schema is not None else "alist"
                 new_item = FileItem(
-                    storage=storage_value, type="file", path=real_target_path.as_posix(),
-                    name=out_name, basename=Path(out_name).stem,
-                    extension=Path(out_name).suffix[1:] or None,
+                    storage=storage_value, type="file", path=target_path.as_posix(),
+                    name=target_name, basename=Path(target_name).stem,
+                    extension=Path(target_name).suffix[1:] or None,
                     size=out_size, modify_time=getattr(output, "modify_time", None),
                 )
             # 保留 pending：delete_move_source 核对仍以 frozen 的 .cas 路径查询，
             # 需靠 get_item_strict 兜底返回一致 size 的合成项（核对只看 size/type/fileid）。
             return new_item
         except Exception as err:
-            logger.warning(f"CAS扩展名文件整理：用实际文件替换上传结果失败：{err}")
+            logger.warning(f"CAS扩展名文件整理：用 .cas 路径合成上传结果失败：{err}")
             return result
 
     def get_item_strict_with_cas(self, path: Any, *args, **kwargs):
@@ -1002,7 +1001,7 @@ class CasFileExtender(_PluginBase):
     plugin_name = "CAS扩展名文件整理"
     plugin_desc = "把 .cas 注入 MoviePilot 视频白名单，刷新整理链扩展名缓存；上传后以 OpenList 目录里能否查到 CAS 产出的真实视频作为上传成败的唯一判据（查到=成功并显示真实文件名/大小，查不到=失败），修复秒传后上传/核对误报。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.57"
+    plugin_version = "1.58"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "casfileextender_"
