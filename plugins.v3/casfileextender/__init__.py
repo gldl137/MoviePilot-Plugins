@@ -298,37 +298,258 @@ def _patch_cas_path_filter() -> None:
         logger.warning(f"CAS扩展名文件整理：目录监控来源目录过滤补丁失败：{err}")
 
 
-# ---------------- 删除文件时联动删除 CAS 文件 ----------------
+# ---------------- 删除文件时联动删除 CAS 文件/整理记录 ----------------
 _delete_cas_on_delete: bool = False
+_cas_delete_link_guard = threading.local()
 
 
-def _collect_cas_on_delete(fileitem: Any) -> List[Path]:
-    """收集删除文件时联动删除的 .cas。
+def _normalized_path(value: Any) -> str:
+    """统一路径分隔符，便于与整理历史中的 src/dest 比对。"""
+    if not value:
+        return ""
+    try:
+        return Path(str(value)).as_posix().rstrip("/") or "/"
+    except Exception:
+        return str(value).replace("\\", "/").rstrip("/") or "/"
 
-    删除 .strm 时不再要求同名：直接清理其所在目录下的全部 .cas，
-    以覆盖 CAS 源文件被整理重命名后的场景；删除其他文件时维持原有同名规则。
-    """
+
+def _is_cas_path(value: Any) -> bool:
+    return _normalized_path(value).lower().endswith(f".{DEFAULT_EXT}")
+
+
+def _history_side_info(history: Any, side: str) -> Tuple[str, Any]:
+    """从整理记录取 src/dest 的路径与存储，优先用 fileitem 里的真实路径。"""
+    raw = getattr(history, f"{side}_fileitem", None)
+    path = getattr(raw, "path", None) if raw is not None else None
+    storage = getattr(raw, "storage", None) if raw is not None else None
+    if isinstance(raw, dict):
+        path = raw.get("path")
+        storage = raw.get("storage")
+    if not path:
+        path = getattr(history, side, None)
+    if not storage:
+        storage = getattr(history, f"{side}_storage", None)
+    return _normalized_path(path), storage
+
+
+def _history_has_cas(history: Any) -> bool:
+    return any(_is_cas_path(_history_side_info(history, side)[0]) for side in ("src", "dest"))
+
+
+def _number_from(value: Any) -> Optional[int]:
+    """从 S01/E01/1 等字段提取数字。"""
+    match = re.search(r"\d+", str(value or ""))
+    return int(match.group(0)) if match else None
+
+
+def _date_to_ts(value: Any) -> Optional[float]:
+    try:
+        return time.mktime(time.strptime(str(value or ""), "%Y-%m-%d %H:%M:%S"))
+    except Exception:
+        return None
+
+
+def _same_media_identity(left: Any, right: Any) -> bool:
+    """同一媒体身份：优先用 media_source+media_id，缺失时退回标题+年份。"""
+    left_id = getattr(left, "media_id", None)
+    right_id = getattr(right, "media_id", None)
+    if left_id and right_id:
+        # 同一 tmdbid 即视为同一媒体，避免 media_source 枚举/字符串表示差异导致漏匹配
+        return str(left_id) == str(right_id)
+    left_title = str(getattr(left, "title", "") or "").strip().casefold()
+    right_title = str(getattr(right, "title", "") or "").strip().casefold()
+    if not left_title or left_title != right_title:
+        return False
+    return str(getattr(left, "year", "") or "") == str(getattr(right, "year", "") or "")
+
+
+def _parent_key(value: Any) -> str:
+    path = _normalized_path(value)
+    if not path or path == "/":
+        return ""
+    return Path(path).parent.as_posix().casefold()
+
+
+def _get_transfer_history_oper() -> Any:
+    """兼容不同宿主版本的整理历史操作类。"""
+    try:
+        from app.db.oper.transferhistory import TransferHistoryOper
+    except Exception:
+        try:
+            from app.sdk._legacy.history import TransferHistoryOper
+        except Exception as err:
+            logger.warning(f"CAS扩展名文件整理：导入整理历史接口失败：{err}")
+            return None
+    try:
+        return TransferHistoryOper()
+    except Exception as err:
+        logger.warning(f"CAS扩展名文件整理：初始化整理历史接口失败：{err}")
+        return None
+
+
+def _find_anchor_history(oper: Any, fileitem: Any) -> Any:
+    """用被删文件路径定位当前 strm 对应的整理记录（dest 或 src 都可能）。"""
+    raw_path = getattr(fileitem, "path", None)
+    if not raw_path:
+        return None
+    storage = getattr(fileitem, "storage", None)
+    variants = []
+    for value in (str(raw_path), _normalized_path(raw_path)):
+        if value and value not in variants:
+            variants.append(value)
+    for value in variants:
+        for kwargs in ({"storage": storage} if storage else {}, {}):
+            for finder in ("get_by_dest", "get_by_src"):
+                try:
+                    history = getattr(oper, finder)(value, **kwargs)
+                except Exception:
+                    continue
+                if history:
+                    return history
+    return None
+
+
+def _candidate_histories(oper: Any, anchor: Any) -> List[Any]:
+    """取同媒体的整理记录；优先按媒体身份，失败时退回标题。"""
+    histories: List[Any] = []
+    media_source = getattr(anchor, "media_source", None)
+    media_id = getattr(anchor, "media_id", None)
+    mtype = getattr(anchor, "type", None)
+    if media_source and media_id and mtype:
+        try:
+            histories = oper.get_by(
+                media_id=str(media_id),
+                media_source=media_source,
+                mtype=mtype,
+            ) or []
+        except Exception:
+            histories = []
+    if not histories:
+        title = getattr(anchor, "title", None)
+        if title:
+            try:
+                histories = oper.get_by_title(str(title)) or []
+            except Exception:
+                histories = []
+    return histories
+
+
+def _find_cas_history(oper: Any, anchor: Any) -> Any:
+    """按同剧集、同季集、同 CAS 目录，从历史里找 .cas 那条记录。"""
+    anchor_season = _number_from(getattr(anchor, "seasons", None))
+    anchor_episode = _number_from(getattr(anchor, "episodes", None))
+    anchor_date = _date_to_ts(getattr(anchor, "date", None))
+    anchor_sides = [_history_side_info(anchor, side)[0] for side in ("dest", "src")]
+
+    scored: List[Tuple[int, int, Any]] = []
+    for history in _candidate_histories(oper, anchor):
+        if not _history_has_cas(history):
+            continue
+        if not _same_media_identity(anchor, history):
+            continue
+        if anchor_season is not None and _number_from(getattr(history, "seasons", None)) != anchor_season:
+            continue
+        if anchor_episode is not None and _number_from(getattr(history, "episodes", None)) != anchor_episode:
+            continue
+
+        score = 0
+        history_sides = [_history_side_info(history, side)[0] for side in ("dest", "src")]
+        if any(
+            _parent_key(anchor_path)
+            and _parent_key(anchor_path) == _parent_key(history_path)
+            for anchor_path in anchor_sides
+            for history_path in history_sides
+        ):
+            score += 10
+        if _is_cas_path(getattr(history, "dest", None)):
+            score += 2
+        history_date = _date_to_ts(getattr(history, "date", None))
+        if anchor_date is not None and history_date is not None:
+            score += max(0, 5 - int(abs(history_date - anchor_date) // 3600))
+        try:
+            history_id = int(getattr(history, "id", 0) or 0)
+        except Exception:
+            history_id = 0
+        scored.append((score, history_id, history))
+
+    if not scored:
+        return None
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return scored[0][2]
+
+
+def _cas_target_from_history(chain: Any, history: Any) -> Tuple[Any, str, Any]:
+    """从 CAS 记录取要删除的 .cas；优先 CAS Pro 库里的 dest，缺失再回退 src。"""
+    fallback: Tuple[Any, str, Any] = (None, "", None)
+    for side in ("dest", "src"):
+        path, storage = _history_side_info(history, side)
+        if not _is_cas_path(path):
+            continue
+        try:
+            item = chain.get_file_item(storage=storage, path=path)
+        except Exception as err:
+            logger.warning(f"CAS扩展名文件整理：定位 CAS 文件失败 {path}：{err}")
+            item = None
+        if item:
+            return item, path, storage
+        if not fallback[1]:
+            fallback = (None, path, storage)
+    return fallback
+
+
+def _delete_linked_cas_from_history(chain: Any, fileitem: Any) -> None:
+    """删除 .strm 后，按整理历史反查 CAS 文件与记录并联动删除。"""
+    if getattr(_cas_delete_link_guard, "active", False):
+        return
+    _cas_delete_link_guard.active = True
+    try:
+        oper = _get_transfer_history_oper()
+        if oper is None:
+            return
+        anchor = _find_anchor_history(oper, fileitem)
+        if not anchor:
+            logger.debug("CAS扩展名文件整理：删除 .strm 但未找到对应整理记录，跳过 CAS 联动")
+            return
+        cas_history = _find_cas_history(oper, anchor)
+        if not cas_history:
+            logger.debug("CAS扩展名文件整理：整理历史中未找到同剧集同集 CAS 记录，跳过")
+            return
+
+        cas_item, cas_path, _ = _cas_target_from_history(chain, cas_history)
+        file_gone = False
+        if not cas_item:
+            file_gone = True
+        else:
+            try:
+                file_gone = bool(chain.delete_file(cas_item))
+            except Exception as err:
+                logger.warning(f"CAS扩展名文件整理：联动删除 CAS 文件异常 {cas_path}：{err}")
+
+        if file_gone:
+            anchor_id = getattr(anchor, "id", None)
+            history_id = getattr(cas_history, "id", None)
+            if history_id is not None and history_id != anchor_id:
+                try:
+                    oper.delete(history_id)
+                except Exception as err:
+                    logger.warning(f"CAS扩展名文件整理：删除 CAS 整理记录失败 id={history_id}：{err}")
+            logger.info(f"CAS扩展名文件整理：已按整理历史联动删除 CAS 文件 {cas_path}")
+        else:
+            logger.warning(f"CAS扩展名文件整理：联动删除 CAS 文件失败 {cas_path}，保留整理记录")
+    finally:
+        _cas_delete_link_guard.active = False
+
+
+def _collect_same_name_cas(fileitem: Any) -> List[Path]:
+    """非 .strm 文件仍按同名规则收集同目录 .cas（含 xxx.mkv.cas）。"""
     path = getattr(fileitem, "path", None)
     if not path or getattr(fileitem, "type", "") != "file":
         return []
     try:
         p = Path(str(path))
-        parent = p.parent
+        stem, parent = p.stem, p.parent
     except Exception:
         return []
-
-    # 只处理直接同目录；不递归子目录，也不碰非 .cas 文件
-    if p.suffix.lower() == ".strm":
-        try:
-            return sorted(
-                candidate
-                for candidate in parent.iterdir()
-                if candidate.is_file() and candidate.suffix.lower() == f".{DEFAULT_EXT}"
-            )
-        except Exception:
-            return []
-
-    stem = p.stem
     names = {f"{stem}.{DEFAULT_EXT}"}
     names.update(f"{stem}{ext}.{DEFAULT_EXT}" for ext in INNER_VIDEO_EXTS)
     found: List[Path] = []
@@ -355,25 +576,33 @@ def _patch_storage_delete() -> None:
     original = getattr(current, _CAS_ORIG_ATTR, None) or current
 
     def delete_with_cas(self, fileitem, *args, **kwargs):
+        if getattr(_cas_delete_link_guard, "active", False):
+            return original(self, fileitem, *args, **kwargs)
         delete_self = args[0] if args else kwargs.get("delete_self", True)
-        # 原生删除前先收集，避免宿主把目录清理掉后找不到同目录文件
-        cas_paths = (
-            _collect_cas_on_delete(fileitem)
-            if _delete_cas_on_delete and delete_self
-            else []
-        )
         result = original(self, fileitem, *args, **kwargs)
-        if result and cas_paths:
+        if (
+            not result
+            or not _delete_cas_on_delete
+            or not delete_self
+            or getattr(fileitem, "type", "") != "file"
+        ):
+            return result
+        try:
+            if _normalized_path(getattr(fileitem, "path", None)).endswith(".strm"):
+                _delete_linked_cas_from_history(self, fileitem)
+                return result
             storage = getattr(fileitem, "storage", None)
-            for cas_path in cas_paths:
+            for cas_path in _collect_same_name_cas(fileitem):
                 try:
                     cas_item = self.get_file_item(storage=storage, path=cas_path)
                     if cas_item and self.delete_file(cas_item):
-                        logger.info(f"CAS扩展名文件整理：已联动删除 CAS 文件 {cas_path}")
+                        logger.info(f"CAS扩展名文件整理：已联动删除同名 CAS 文件 {cas_path}")
                     else:
                         logger.warning(f"CAS扩展名文件整理：联动删除 CAS 文件失败 {cas_path}")
                 except Exception as err:
                     logger.warning(f"CAS扩展名文件整理：联动删除 CAS 文件异常 {cas_path}：{err}")
+        except Exception as err:
+            logger.warning(f"CAS扩展名文件整理：删除联动异常：{err}")
         return result
 
     setattr(delete_with_cas, _CAS_ORIG_ATTR, original)
@@ -1018,7 +1247,7 @@ class CasFileExtender(_PluginBase):
     plugin_name = "CAS扩展名文件整理"
     plugin_desc = "把 .cas 注入 MoviePilot 视频白名单，刷新整理链扩展名缓存；上传后以 OpenList 目录里能否查到 CAS 产出的真实视频作为上传成败的唯一判据（查到=成功并显示真实文件名/大小，查不到=失败），修复秒传后上传/核对误报。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.59"
+    plugin_version = "1.60"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "casfileextender_"
@@ -1144,7 +1373,7 @@ class CasFileExtender(_PluginBase):
                                         "props": {
                                             "model": "delete_cas_on_delete",
                                             "label": "同步删除cas文件",
-                                            "hint": "删除文件时自动删除同目录下的 .cas：删除 .strm 时清理该目录全部 .cas（不要求同名），删除其他文件时仍只删同名 .cas（含 xxx.mkv.cas）；不受来源目录白名单限制。默认关闭。",
+                                            "hint": "删除文件时联动删除 .cas：删除 .strm 时按整理历史反查同一媒体/同季同集/同一 CAS 库目录的 .cas 记录，删除其 CAS 文件和整理记录；删除其他文件时仍只删同名 .cas（含 xxx.mkv.cas）。不受来源目录白名单限制。默认关闭。",
                                         },
                                     }
                                 ],
