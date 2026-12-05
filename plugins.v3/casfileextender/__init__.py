@@ -161,6 +161,71 @@ def _patch_transfer_chain() -> None:
         logger.warning(f"CAS扩展名文件整理：刷新 TransferChain 失败：{err}")
 
 
+_meta_info_path_patched: bool = False
+
+
+def _patch_meta_info_path() -> None:
+    """
+    让 `xxx.mkv.cas` 在媒体信息识别阶段按 `xxx.mkv` 处理。
+
+    宿主 MetaInfoPath 只剥最后一个后缀，`.mkv.cas` 会把 `.mkv` 残留在标题里，
+    导致剧名/年份/季集/TMDB ID 解析失败，重命名模板里的剧名目录和 Season 目录为空。
+    这里在识别入口把末尾 `.cas` 去掉后再交给宿主原实现，只改识别输入，不改源文件。
+    """
+    global _meta_info_path_patched
+    if _meta_info_path_patched:
+        return
+    try:
+        import importlib
+        import sys
+
+        module = importlib.import_module("app.domain.metainfo")
+    except Exception as err:
+        logger.warning(f"CAS扩展名文件整理：加载 MetaInfoPath 失败，目录模板修复未生效：{err}")
+        return
+
+    current = getattr(module, "MetaInfoPath", None)
+    if current is None:
+        return
+    # 热更新时 current 可能是本插件上一轮安装的 wrapper，先解引用出真正的宿主实现
+    original = getattr(current, _CAS_ORIG_ATTR, None) or current
+
+    def meta_info_path_with_cas(path, *args, **kwargs):
+        normalized = path
+        try:
+            text = str(path or "")
+            if text.lower().endswith(f".{DEFAULT_EXT}") and _is_cas_source_allowed(text):
+                normalized = Path(text[: -len(DEFAULT_EXT) - 1])
+        except Exception:
+            pass
+        return original(normalized, *args, **kwargs)
+
+    setattr(meta_info_path_with_cas, _CAS_ORIG_ATTR, original)
+    module.MetaInfoPath = meta_info_path_with_cas
+
+    # 宿主各处多在模块导入时 `from app.domain.metainfo import MetaInfoPath`，
+    # 只改定义模块不够，必须把这些已绑定的引用一并换掉。
+    patched = 0
+    for mod in list(sys.modules.values()):
+        if mod is None or mod is module:
+            continue
+        attr = getattr(mod, "MetaInfoPath", None)
+        if attr is original or getattr(attr, _CAS_ORIG_ATTR, None) is original:
+            setattr(mod, "MetaInfoPath", meta_info_path_with_cas)
+            patched += 1
+
+    # 宿主 Rust 识别器会把 media_exts 缓存下来，注入 .cas 后必须清缓存
+    clearer = getattr(module, "clear_rust_parse_options_cache", None)
+    if callable(clearer):
+        try:
+            clearer()
+        except Exception:
+            pass
+
+    _meta_info_path_patched = True
+    logger.debug(f"CAS扩展名文件整理：MetaInfoPath 已按 .cas 归一化（同步替换 {patched} 处引用）")
+
+
 def _refresh_native_monitor() -> bool:
     """
     刷新 Monitor 单例的 dispatcher.all_exts，使目录监控把 .cas 当作候选媒体触发整理。
@@ -937,7 +1002,7 @@ class CasFileExtender(_PluginBase):
     plugin_name = "CAS扩展名文件整理"
     plugin_desc = "把 .cas 注入 MoviePilot 视频白名单，刷新整理链扩展名缓存；上传后以 OpenList 目录里能否查到 CAS 产出的真实视频作为上传成败的唯一判据（查到=成功并显示真实文件名/大小，查不到=失败），修复秒传后上传/核对误报。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.56"
+    plugin_version = "1.57"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "casfileextender_"
@@ -983,6 +1048,8 @@ class CasFileExtender(_PluginBase):
         )
         # 启用时刷新各处扩展名缓存（.cas 识别是全局行为，但受启用开关控制）
         _inject_media_ext()
+        # 让 .mkv.cas 按 .mkv 解析剧名/季集，否则重命名模板的剧名目录和 Season 目录为空
+        _patch_meta_info_path()
         _patch_transfer_chain()
         _refresh_native_monitor()
         # Monitor 可能晚于插件启动，后台重试直到刷新成功
