@@ -14,6 +14,7 @@ CAS扩展名文件整理（CasFileExtender）
 并不会实时读 settings，所以仅修改 settings.RMT_MEDIAEXT 或在类上打补丁都不够，
 必须直接刷新这些已实例化对象的缓存列表。
 """
+import logging
 import re
 import sys
 import threading
@@ -725,37 +726,85 @@ def _delete_skipped_cas(path_text: str) -> None:
         logger.warning(f"CAS扩展名文件整理：删除跳过的 .cas 源文件失败 {raw}：{err}")
 
 
+class _SkipLogFilter(logging.Filter):
+    """旁路监听日志内容，不包装 logger.info，避免破坏宿主日志归属。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if _delete_cas_on_skip and not getattr(_skip_delete_thread, "active", False):
+            try:
+                match = _SKIP_LOG_RE.match(record.getMessage())
+                if match:
+                    _delete_skipped_cas(match.group(1))
+            except Exception:
+                pass
+        return True
+
+
+_skip_log_filter: Optional[_SkipLogFilter] = None
+
+
+def _install_skip_log_filter(host_logger: Any) -> None:
+    """给已存在的控制台 logger 补挂过滤器。"""
+    global _skip_log_filter
+    if _skip_log_filter is None:
+        _skip_log_filter = _SkipLogFilter()
+    loggers = getattr(host_logger, "_loggers", None)
+    if not isinstance(loggers, dict):
+        return
+    for configured in loggers.values():
+        try:
+            if _skip_log_filter not in configured.filters:
+                configured.addFilter(_skip_log_filter)
+        except Exception:
+            continue
+
+
 def _patch_logger_for_skip_delete() -> None:
-    """hook 宿主 logger.info，识别 MP 自动跳过日志并删除对应 .cas 源文件。"""
-    global _skip_hook_installed
+    """用 logging.Filter 识别跳过日志；绝不 monkeypatch 全局 logger.info。
+
+    MoviePilot 按调用栈判定日志归属，包装 logger.info 会让全系统 INFO 日志
+    都算到本插件，因此这里只给控制台 logger 加一个旁路过滤器。
+    """
+    global _skip_hook_installed, _skip_log_filter
+
+    # 清理旧版本留下的全局 info wrapper（热更新无需重启）
+    host_logger = logger
+    current_info = getattr(host_logger, "info", None)
+    old_info = getattr(getattr(current_info, "__func__", current_info), _CAS_ORIG_ATTR, None)
+    if old_info is not None:
+        try:
+            host_logger.info = old_info
+        except Exception as err:
+            logger.debug(f"CAS扩展名文件整理：清理旧 logger.info 包装失败：{err}")
+
     if _skip_hook_installed:
         return
-    host_logger = logger
-    current = getattr(host_logger, "info", None)
-    if current is None:
-        return
-    original = getattr(current, _CAS_ORIG_ATTR, None) or current
+    _skip_log_filter = _SkipLogFilter()
 
-    def info_with_skip_delete(msg, *args, **kwargs):
-        result = original(msg, *args, **kwargs)
-        if not _delete_cas_on_skip or getattr(_skip_delete_thread, "active", False):
-            return result
-        try:
-            text = str(msg)
-            if args:
+    # 新创建的控制台 logger 自动挂上过滤器
+    try:
+        cls = type(host_logger)
+        current = getattr(cls, "_get_console_logger", None)
+        current_func = getattr(current, "__func__", current)
+        if current is not None and not getattr(current_func, _CAS_ORIG_ATTR, None):
+            original = current
+
+            def get_console_logger_with_filter(cls_, logfile):
+                configured = original(logfile)
                 try:
-                    text = text % args
-                except (TypeError, ValueError):
-                    text = text + " " + " ".join(str(a) for a in args)
-            match = _SKIP_LOG_RE.match(text)
-            if match:
-                _delete_skipped_cas(match.group(1))
-        except Exception:
-            pass
-        return result
+                    if _skip_log_filter not in configured.filters:
+                        configured.addFilter(_skip_log_filter)
+                except Exception:
+                    pass
+                return configured
 
-    setattr(info_with_skip_delete, _CAS_ORIG_ATTR, original)
-    host_logger.info = info_with_skip_delete
+            setattr(get_console_logger_with_filter, _CAS_ORIG_ATTR, original)
+            setattr(cls, "_get_console_logger", classmethod(get_console_logger_with_filter))
+    except Exception as err:
+        logger.debug(f"CAS扩展名文件整理：安装日志过滤器扩展失败：{err}")
+
+    # 已存在的控制台 logger 也补上
+    _install_skip_log_filter(host_logger)
     _skip_hook_installed = True
 
 
@@ -1331,7 +1380,7 @@ class CasFileExtender(_PluginBase):
     plugin_name = "CAS扩展名文件整理"
     plugin_desc = "把 .cas 注入 MoviePilot 视频白名单，刷新整理链扩展名缓存；上传后以 OpenList 目录里能否查到 CAS 产出的真实视频作为上传成败的唯一判据（查到=成功并显示真实文件名/大小，查不到=失败），修复秒传后上传/核对误报。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.61"
+    plugin_version = "1.62"
     plugin_author = "gldl137"
     plugin_author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "casfileextender_"
