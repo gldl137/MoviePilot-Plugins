@@ -32,7 +32,7 @@ class PathRename(_PluginBase):
     # 插件图标
     plugin_icon = "link.png"
     # 插件版本
-    plugin_version = "1.2.0"
+    plugin_version = "1.2.1"
     # 插件作者
     plugin_author = "gldl137"
     # 作者主页
@@ -113,7 +113,7 @@ class PathRename(_PluginBase):
                                                 "每行一条规则，格式「关键词#追加文字」（优先按 # 切分；"
                                                 "旧版 - / = / : 仍兼容）。"
                                                 "整理时若源路径包含关键词，变量 pathtag 即为对应文字；"
-                                                "多条命中时用空格拼接。"
+                                                "多条命中时用空格拼接；关键词有包含关系时取更长的那个（如 tianyi-CAS 优先于 tianyi）。"
                                             ),
                                             "persistent-hint": True,
                                         },
@@ -213,18 +213,33 @@ class PathRename(_PluginBase):
         cls, source_path: str, conversion_list: List[Tuple[str, str]]
     ) -> List[str]:
         """
-        根据源路径匹配出标识文字列表（保持配置顺序、去重）
+        根据源路径匹配出标识文字列表（保持配置顺序、去重）。
+
+        更长/更具体的关键词优先：若短关键词已被某个命中的长关键词包含，则忽略短关键词，
+        避免 tianyi 与 tianyi-CAS 同时命中，导致「天翼 天翼CAS」重复追加。
         """
         if not source_path or not conversion_list:
             return []
         lower_path = source_path.casefold()
-        tags: List[str] = []
-        for keyword, replacement in conversion_list:
-            if not keyword:
+        matched = [
+            (keyword, replacement)
+            for keyword, replacement in conversion_list
+            if keyword and replacement and keyword.casefold() in lower_path
+        ]
+        if not matched:
+            return []
+        accepted = set()
+        for keyword, _ in sorted(matched, key=lambda item: len(item[0]), reverse=True):
+            key = keyword.casefold()
+            if any(key != other and key in other for other in accepted):
                 continue
-            if keyword.casefold() in lower_path and replacement:
-                if replacement not in tags:
-                    tags.append(replacement)
+            accepted.add(key)
+        tags: List[str] = []
+        for keyword, replacement in matched:
+            if keyword.casefold() not in accepted:
+                continue
+            if replacement not in tags:
+                tags.append(replacement)
         return tags
 
     # ------------------------------------------------------------------ #
