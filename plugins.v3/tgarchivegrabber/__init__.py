@@ -8,7 +8,8 @@ TG 机器人压缩包提取插件（MoviePilot V3）
 功能：
     - 基于 Telegram Bot API（只需 @BotFather 提供的 Token，无需开发者账号）：
       把群组/频道里的压缩包转发给机器人，机器人收到后立刻下载压缩包、
-      解压到「下载目录下的 completed 子目录」（所有文件平铺，不保留包内文件夹结构），
+      解压到「下载目录下的 completed/<清理后的包名> 子目录」（包内文件平铺在该子目录，
+      不保留包内文件夹；包名结尾的 1-19、HDR S1 等标记会去掉），
       再删除压缩包（分卷包在所有分卷到齐并解压成功后统一删除）。
     - 支持 zip / tar / gz / 7z / rar 及常见分卷包，内置路径穿越与解压炸弹防护。
     - 记录已处理消息、失败重试、历史记录与通知，提供详情页日志和手动触发接口。
@@ -179,6 +180,32 @@ def _safe_name(name: str) -> str:
     return cleaned[:180] or "archive.bin"
 
 
+# 生成输出目录名时只剥离结尾的集数/季/画质标记，保留标题与年份。
+_OUTPUT_NAME_TRAILING_RES = (
+    re.compile(r"(?i)[\s._-]+(?:season\s*\d{1,2}|s\d{1,2})(?:\s*e\d{1,3}(?:\s*[-~&]\s*e?\d{1,3})?)?$"),
+    re.compile(r"(?i)[\s._-]+e\d{1,3}(?:\s*[-~&]\s*e?\d{1,3})?$"),
+    re.compile(r"(?i)[\s._-]+(?:第\s*)?\d{1,4}\s*[-~–—]\s*(?:第\s*)?\d{1,4}\s*集?$"),
+    re.compile(r"(?i)[\s._-]+(?:全|全集|完整版|\d{1,4}\s*集全)$"),
+    re.compile(
+        r"(?i)[\s._-]+(?:hdr10\+?|hdr|dv|dolby\s*vision|4k|2160p|1080p|720p|"
+        r"10bit|web-?dl|h\.?265|hevc|x265|x264|ddp?5\.1)$"
+    ),
+)
+
+
+def _folder_name_from_stem(stem: str) -> str:
+    """由压缩包基础名生成输出目录名：去掉末尾集数/季/画质标记，再按安全文件名收尾。"""
+    cleaned = str(stem or "").strip()
+    for _ in range(8):
+        previous = cleaned
+        for pattern in _OUTPUT_NAME_TRAILING_RES:
+            cleaned = pattern.sub("", cleaned).strip()
+        cleaned = re.sub(r"[\s._-]+$", "", cleaned).strip()
+        if cleaned == previous:
+            break
+    return _safe_name(cleaned or stem or "archive")
+
+
 def _token_fp(token: str) -> str:
     """Bot Token 的短指纹，用于区分不同机器人的游标/记录键，不泄露原文。"""
     import hashlib
@@ -228,9 +255,9 @@ class TgArchiveGrabber(_PluginBase):
 
     # ---- 插件元信息（必须写成字面量：宿主会静态解析类属性做加载校验） ----
     plugin_name = "TG机器人压缩包提取"
-    plugin_desc = "把群里转发的压缩包交给 Telegram 机器人下载，解压文件平铺到下载目录下的 completed 子目录；同名可跳过/覆盖，解压后可删除原包，配置极简。"
+    plugin_desc = "把群里转发的压缩包交给 Telegram 机器人下载，按包名建子目录解压到 completed/<包名>；同名可跳过/覆盖，解压后可删除原包，配置极简。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.0.2"
+    plugin_version = "1.0.3"
     plugin_author = "gldl137"
     author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "tgarchivegrabber_"
@@ -382,9 +409,10 @@ class TgArchiveGrabber(_PluginBase):
         """返回 Vuetify 配置页：只保留机器人转发解压的必需项。"""
         cfgs = [
             _alert(
-                "把压缩包转发给机器人即可：实时接收 → 自动下载解压到「下载目录/completed」"
-                "（平铺、不保留包内文件夹）→ 按设置处理原包。单文件限 20MB，超限请拆分分卷"
-                "或自建 Bot API Server。机器人 2 可选，留空则只启用机器人 1。"
+                "把压缩包转发给机器人即可：实时接收 → 自动下载解压到「下载目录/completed/<包名>」"
+                "（每个压缩包一个子目录，包内文件平铺；包名末尾的 1-19、HDR S1 等标记会去掉）"
+                "→ 按设置处理原包。单文件限 20MB，超限请拆分分卷或自建 Bot API Server。"
+                "机器人 2 可选，留空则只启用机器人 1。"
             ),
             _row(
                 _sw("enabled", "启用插件", md=12),
@@ -397,7 +425,7 @@ class TgArchiveGrabber(_PluginBase):
             ),
             _row(
                 _tf("bot1_download_dir", "机器人1 下载目录",
-                    "容器内绝对路径；解压输出到该目录下的 completed 子目录",
+                    "容器内绝对路径；解压输出到该目录下的 completed/<包名> 子目录",
                     "/downloads/tg1", md=12),
             ),
             _row(
@@ -408,7 +436,7 @@ class TgArchiveGrabber(_PluginBase):
             ),
             _row(
                 _tf("bot2_download_dir", "机器人2 下载目录",
-                    "启用机器人2 时必填；解压输出到该目录下的 completed 子目录",
+                    "启用机器人2 时必填；解压输出到该目录下的 completed/<包名> 子目录",
                     "/downloads/tg2", md=12),
             ),
             _row(
@@ -788,7 +816,7 @@ class TgArchiveGrabber(_PluginBase):
         text = (
             f"{self.plugin_name} 扫描完成\n"
             f"成功 {bot_stats['ok']} 个，失败 {bot_stats['fail']} 个，"
-            f"输出目录：{Path(bot['download_dir']) / 'completed'}"
+            f"输出根目录：{Path(bot['download_dir']) / 'completed'}（每个压缩包一个子目录）"
         )
         self._bot_reply(reply_chat_id, text, token=bot.get("token"))
 
@@ -1422,8 +1450,9 @@ class TgArchiveGrabber(_PluginBase):
         )
 
     def _extract_one(self, archive: Path, stem: str, item: Dict[str, Any]) -> None:
-        """解压到「下载目录/completed」：所有文件平铺、不建子目录；成功后删除压缩包。"""
-        final = self._extract_dir(item)
+        """解压到「下载目录/completed/<清理后的包名>」：文件平铺在该子目录内；成功后删除压缩包。"""
+        folder_name = _folder_name_from_stem(stem)
+        final = self._extract_dir(item) / folder_name
         final.mkdir(parents=True, exist_ok=True)
         # 临时目录放在下载目录而非 completed，避免临时文件混入结果目录
         temp = self._download_dir(item) / f".tg_tmp_{_safe_name(stem)}_{int(time.time() * 1000)}"
@@ -1442,7 +1471,7 @@ class TgArchiveGrabber(_PluginBase):
                 + (f"，跳过同名 {skipped} 个" if skipped else "")
                 + (f"，过滤 {removed} 个" if removed else "")
             )
-            self._record(item, "成功", f"平铺解压 {written} 个文件 → {final}"
+            self._record(item, "成功", f"按包名建目录解压 {written} 个文件 → {final}"
                          + (f"，跳过同名 {skipped} 个" if skipped else ""))
             self._bot_reply(
                 item.get("reply_chat_id"),
