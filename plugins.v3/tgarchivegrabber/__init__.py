@@ -9,7 +9,7 @@ TG 机器人压缩包提取插件（MoviePilot V3）
     - 基于 Telegram Bot API（只需 @BotFather 提供的 Token，无需开发者账号）：
       把群组/频道里的压缩包转发给机器人，机器人收到后立刻下载压缩包、
       解压到「下载目录下的 completed/<清理后的包名> 子目录」（包内文件平铺在该子目录，
-      不保留包内文件夹；包名结尾的 1-19、HDR S1 等标记会去掉），
+      不保留包内文件夹；包名有年份时只保留年份及其前面的标题，无年份时剥离尾部集数/季/画质标记），
       再删除压缩包（分卷包在所有分卷到齐并解压成功后统一删除）。
     - 支持 zip / tar / gz / 7z / rar 及常见分卷包，内置路径穿越与解压炸弹防护。
     - 记录已处理消息、失败重试、历史记录与通知，提供详情页日志和手动触发接口。
@@ -180,7 +180,10 @@ def _safe_name(name: str) -> str:
     return cleaned[:180] or "archive.bin"
 
 
-# 生成输出目录名时只剥离结尾的集数/季/画质标记，保留标题与年份。
+# 有年份时目录名只保留年份及其前面的标题，年份后的集数/季/画质标记一律不要。
+_YEAR_TOKEN_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)\s*[)\]】}）]?", re.UNICODE)
+
+# 没有年份时，才剥离结尾的集数/季/画质标记。
 _OUTPUT_NAME_TRAILING_RES = (
     re.compile(r"(?i)[\s._-]+(?:season\s*\d{1,2}|s\d{1,2})(?:\s*e\d{1,3}(?:\s*[-~&]\s*e?\d{1,3})?)?$"),
     re.compile(r"(?i)[\s._-]+e\d{1,3}(?:\s*[-~&]\s*e?\d{1,3})?$"),
@@ -194,8 +197,11 @@ _OUTPUT_NAME_TRAILING_RES = (
 
 
 def _folder_name_from_stem(stem: str) -> str:
-    """由压缩包基础名生成输出目录名：去掉末尾集数/季/画质标记，再按安全文件名收尾。"""
+    """由压缩包基础名生成输出目录名：有年份截到年份，无年份剥离尾部标记。"""
     cleaned = str(stem or "").strip()
+    year_match = _YEAR_TOKEN_RE.search(cleaned)
+    if year_match:
+        return _safe_name(cleaned[:year_match.end()].strip() or stem or "archive")
     for _ in range(8):
         previous = cleaned
         for pattern in _OUTPUT_NAME_TRAILING_RES:
@@ -255,9 +261,9 @@ class TgArchiveGrabber(_PluginBase):
 
     # ---- 插件元信息（必须写成字面量：宿主会静态解析类属性做加载校验） ----
     plugin_name = "TG机器人压缩包提取"
-    plugin_desc = "把群里转发的压缩包交给 Telegram 机器人下载，按包名建子目录解压到 completed/<包名>；同名可跳过/覆盖，解压后可删除原包，配置极简。"
+    plugin_desc = "把群里转发的压缩包交给 Telegram 机器人下载，按包名建子目录解压到 completed/<包名>（保留年份及其前面的标题）；同名可跳过/覆盖，解压后可删除原包，配置极简。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.0.3"
+    plugin_version = "1.0.4"
     plugin_author = "gldl137"
     author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "tgarchivegrabber_"
@@ -410,7 +416,7 @@ class TgArchiveGrabber(_PluginBase):
         cfgs = [
             _alert(
                 "把压缩包转发给机器人即可：实时接收 → 自动下载解压到「下载目录/completed/<包名>」"
-                "（每个压缩包一个子目录，包内文件平铺；包名末尾的 1-19、HDR S1 等标记会去掉）"
+                "（每个压缩包一个子目录，包内文件平铺；包名有年份时只保留年份及其前面的标题，无年份时剥离尾部集数/季/画质标记）"
                 "→ 按设置处理原包。单文件限 20MB，超限请拆分分卷或自建 Bot API Server。"
                 "机器人 2 可选，留空则只启用机器人 1。"
             ),
