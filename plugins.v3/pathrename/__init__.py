@@ -28,11 +28,11 @@ class PathRename(_PluginBase):
     # 插件名称
     plugin_name = "路径重命名"
     # 插件描述
-    plugin_desc = "根据源文件路径中的目录关键词生成模板变量 pathtag，在整理重命名模板中填入 {{pathtag}} 即可在该位置追加网盘/来源标识文字。"
+    plugin_desc = "按「关键词#追加文字」配置转换列表，根据源文件路径中的目录关键词生成模板变量 pathtag，在整理重命名模板中填入 {{pathtag}} 即可追加网盘/来源标识文字。"
     # 插件图标
     plugin_icon = "link.png"
     # 插件版本
-    plugin_version = "1.1.0"
+    plugin_version = "1.2.0"
     # 插件作者
     plugin_author = "gldl137"
     # 作者主页
@@ -108,10 +108,10 @@ class PathRename(_PluginBase):
                                             "model": "conversion_list",
                                             "label": "转换列表",
                                             "rows": 6,
-                                            "placeholder": "CAS Pro-天翼网盘\n夸克-夸克网盘",
+                                            "placeholder": "CAS Pro#天翼网盘\n夸克#夸克网盘",
                                             "hint": (
-                                                "每行一条规则，格式「关键词-追加文字」"
-                                                "（取第一个 - / = / : 作为分隔符）。"
+                                                "每行一条规则，格式「关键词#追加文字」（优先按 # 切分；"
+                                                "旧版 - / = / : 仍兼容）。"
                                                 "整理时若源路径包含关键词，变量 pathtag 即为对应文字；"
                                                 "多条命中时用空格拼接。"
                                             ),
@@ -159,7 +159,7 @@ class PathRename(_PluginBase):
             }
         ], {
             "enabled": False,
-            "conversion_list": "CAS Pro-天翼网盘",
+            "conversion_list": "CAS Pro#天翼网盘",
         }
 
     def get_page(self) -> Optional[List[dict]]:
@@ -176,12 +176,13 @@ class PathRename(_PluginBase):
         """
         解析转换列表文本为 (关键词, 追加文字) 列表
 
-        每行格式「关键词-追加文字」，按第一个出现的分隔符（- / = / : / ： / → / ->）切分
+        每行格式「关键词#追加文字」，优先按 # 切分；
+        为兼容旧配置，仍接受 - / = / : / ： / → / ->。
         """
         result: List[Tuple[str, str]] = []
         if not raw:
             return result
-        delimiters = ("->", "→", "=", "：", ":", "-")
+        delimiters = ("#", "->", "→", "=", "：", ":", "-")
         for line in raw.splitlines():
             line = line.strip()
             if not line:
