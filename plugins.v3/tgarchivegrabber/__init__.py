@@ -8,8 +8,9 @@ TG 机器人压缩包提取插件（MoviePilot V3）
 功能：
     - 基于 Telegram Bot API（只需 @BotFather 提供的 Token，无需开发者账号）：
       把群组/频道里的压缩包转发给机器人，机器人收到后立刻下载压缩包、
-      解压到「下载目录下的 completed/<清理后的包名> 子目录」（包内文件平铺在该子目录，
-      不保留包内文件夹；包名有年份时只保留年份及其前面的标题，无年份时剥离尾部集数/季/画质标记），
+      解压到「下载目录下的 completed」：开启「按文件名创建目录」时进 completed/<清理后的包名> 子目录，
+      关闭时全部平铺到 completed 根目录；包名有年份时只保留年份及其前面的标题，
+      无年份时剥离尾部集数/季/画质标记，
       再删除压缩包（分卷包在所有分卷到齐并解压成功后统一删除）。
     - 支持 zip / tar / gz / 7z / rar 及常见分卷包，内置路径穿越与解压炸弹防护。
     - 记录已处理消息、失败重试、历史记录与通知，提供详情页日志和手动触发接口。
@@ -261,9 +262,9 @@ class TgArchiveGrabber(_PluginBase):
 
     # ---- 插件元信息（必须写成字面量：宿主会静态解析类属性做加载校验） ----
     plugin_name = "TG机器人压缩包提取"
-    plugin_desc = "把群里转发的压缩包交给 Telegram 机器人下载，按包名建子目录解压到 completed/<包名>（保留年份及其前面的标题）；同名可跳过/覆盖，解压后可删除原包，配置极简。"
+    plugin_desc = "把群里转发的压缩包交给 Telegram 机器人下载，可开关按包名建子目录或直接平铺到 completed 根目录；同名可跳过/覆盖，解压后可删除原包，配置极简。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.0.4"
+    plugin_version = "1.0.5"
     plugin_author = "gldl137"
     author_url = "https://github.com/gldl137/MoviePilot-Plugins"
     plugin_config_prefix = "tgarchivegrabber_"
@@ -295,6 +296,7 @@ class TgArchiveGrabber(_PluginBase):
         "backfill_count": 20,
         "extract_password": "",
         "conflict": "skip",
+        "archive_subdir": True,
         "delete_archive": True,
         "parts_wait_seconds": 120,
         "max_extract_mb": 4096,
@@ -415,8 +417,9 @@ class TgArchiveGrabber(_PluginBase):
         """返回 Vuetify 配置页：只保留机器人转发解压的必需项。"""
         cfgs = [
             _alert(
-                "把压缩包转发给机器人即可：实时接收 → 自动下载解压到「下载目录/completed/<包名>」"
-                "（每个压缩包一个子目录，包内文件平铺；包名有年份时只保留年份及其前面的标题，无年份时剥离尾部集数/季/画质标记）"
+                "把压缩包转发给机器人即可：实时接收 → 自动下载解压到「下载目录/completed」"
+                "（开启「按文件名创建目录」时每个压缩包一个子目录，关闭时全部平铺到根目录；"
+                "包名有年份时只保留年份及其前面的标题，无年份时剥离尾部集数/季/画质标记）"
                 "→ 按设置处理原包。单文件限 20MB，超限请拆分分卷或自建 Bot API Server。"
                 "机器人 2 可选，留空则只启用机器人 1。"
             ),
@@ -431,7 +434,7 @@ class TgArchiveGrabber(_PluginBase):
             ),
             _row(
                 _tf("bot1_download_dir", "机器人1 下载目录",
-                    "容器内绝对路径；解压输出到该目录下的 completed/<包名> 子目录",
+                    "容器内绝对路径；解压输出到该目录下的 completed（受「按文件名创建目录」开关控制）",
                     "/downloads/tg1", md=12),
             ),
             _row(
@@ -442,7 +445,7 @@ class TgArchiveGrabber(_PluginBase):
             ),
             _row(
                 _tf("bot2_download_dir", "机器人2 下载目录",
-                    "启用机器人2 时必填；解压输出到该目录下的 completed/<包名> 子目录",
+                    "启用机器人2 时必填；解压输出到该目录下的 completed（受「按文件名创建目录」开关控制）",
                     "/downloads/tg2", md=12),
             ),
             _row(
@@ -452,8 +455,12 @@ class TgArchiveGrabber(_PluginBase):
             ),
             _row(
                 _sel("conflict", "同名文件", CONFLICT_ACTIONS, "", md=4),
-                _sw("delete_archive", "解压后删除压缩包", "解压成功后删除原包（分卷包待全部到齐解压后统一删除）", md=4),
-                _sw("notify", "发送通知", "关闭后不再发送处理汇总与结果通知", md=4),
+                _sw("archive_subdir", "按文件名创建目录",
+                    "开启：每个压缩包在 completed 下建子目录；关闭：全部文件直接平铺到 completed 根目录", md=8),
+            ),
+            _row(
+                _sw("delete_archive", "解压后删除压缩包", "解压成功后删除原包（分卷包待全部到齐解压后统一删除）", md=6),
+                _sw("notify", "发送通知", "关闭后不再发送处理汇总与结果通知", md=6),
             ),
         ]
         return [{"component": "VForm", "content": cfgs}], {**self._default_config, **self._config}
@@ -822,7 +829,7 @@ class TgArchiveGrabber(_PluginBase):
         text = (
             f"{self.plugin_name} 扫描完成\n"
             f"成功 {bot_stats['ok']} 个，失败 {bot_stats['fail']} 个，"
-            f"输出根目录：{Path(bot['download_dir']) / 'completed'}（每个压缩包一个子目录）"
+            f"输出根目录：{Path(bot['download_dir']) / 'completed'}（按设置决定是否建子目录）"
         )
         self._bot_reply(reply_chat_id, text, token=bot.get("token"))
 
@@ -1456,9 +1463,12 @@ class TgArchiveGrabber(_PluginBase):
         )
 
     def _extract_one(self, archive: Path, stem: str, item: Dict[str, Any]) -> None:
-        """解压到「下载目录/completed/<清理后的包名>」：文件平铺在该子目录内；成功后删除压缩包。"""
-        folder_name = _folder_name_from_stem(stem)
-        final = self._extract_dir(item) / folder_name
+        """按开关解压到 completed/<包名> 或 completed 根目录；成功后删除压缩包。"""
+        completed = self._extract_dir(item)
+        if self._cfg_bool("archive_subdir", True):
+            final = completed / _folder_name_from_stem(stem)
+        else:
+            final = completed
         final.mkdir(parents=True, exist_ok=True)
         # 临时目录放在下载目录而非 completed，避免临时文件混入结果目录
         temp = self._download_dir(item) / f".tg_tmp_{_safe_name(stem)}_{int(time.time() * 1000)}"
